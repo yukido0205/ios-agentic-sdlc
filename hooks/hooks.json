@@ -1,0 +1,17 @@
+{
+  "ios-sdlc-guard": {
+    "enabled": true,
+    "PreToolUse": [
+      {
+        "matcher": "write_file|edit_file|run_command|Write|Edit|MultiEdit|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -c 'import os,runpy; p=next((x for x in [\"./hooks/ios-guard.py\",\".agents/hooks/ios-guard.py\",\".claude/hooks/ios-guard.py\",os.path.expanduser(\"~/.gemini/config/hooks/ios-guard.py\"),os.path.expanduser(\"~/.claude/hooks/ios-guard.py\")] if os.path.exists(x)), None); p and runpy.run_path(p, run_name=\"__main__\")'",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

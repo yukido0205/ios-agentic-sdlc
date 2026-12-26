@@ -1,0 +1,28 @@
+# ac-01-<slug>.yaml
+# Acceptance Criteria: AC-01 <Description of criterion from PRD/plan>
+# Account Requirement: <optional — e.g. signed-in account with seeded list items>
+# Target App: com.example.app
+appId: com.example.app
+name: "AC-01 <Description of criterion>"
+---
+# 1. Cold UI reset + idempotent precondition setup
+- launchApp:
+    clearState: false          # preserve signed-in session
+    stopApp: true              # drop stale alerts, sheets, and navigation stack
+- runFlow: ../_shared/_nav-<screen>.yaml
+
+# 2. Action steps (Prefer accessibilityIdentifier `id:`; use `index: 0` or regex for dynamic rows)
+- extendedWaitUntil:
+    visible:
+      id: "<view_id>"
+    timeout: 10000
+
+- tapOn:
+    id: "<view_id>"
+
+# 3. Assertions (Strictly required: verify PRD/AC behavior without hardcoded account data)
+- assertVisible:
+    text: "<Static label or regex>"
+
+- assertVisible:
+    id: "<expected_element_id>"
