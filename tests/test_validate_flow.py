@@ -135,6 +135,23 @@ class ValidateFlowTests(unittest.TestCase):
         )
         self.assertEqual(warnings, [])
 
+    def test_hardcoded_uuid_and_record_ids_in_selectors_warn(self):
+        errors, warnings = self._validate(
+            "01-orders/ac-01-order-detail.yaml",
+            COLD_LAUNCH
+            + '- tapOn:\n    text: "ORD-987654"\n'
+            + '- assertVisible: "#123456"\n'
+            + '- assertVisible:\n    text: "550e8400-e29b-41d4-a716-446655440000"\n'
+            + '- assertVisible: "88472910"\n'
+            + '- assertVisible: "173849201938475629"\n',
+        )
+        self.assertEqual(errors, [])
+        self.assertTrue(any("hardcoded record ID 'ORD-987654'" in w for w in warnings))
+        self.assertTrue(any("hardcoded record ID '#123456'" in w for w in warnings))
+        self.assertTrue(any("hardcoded UUID '550e8400-e29b-41d4-a716-446655440000'" in w for w in warnings))
+        self.assertTrue(any("hardcoded numeric record ID '88472910'" in w for w in warnings))
+        self.assertTrue(any("hardcoded numeric record ID '173849201938475629'" in w for w in warnings))
+
     # --- template ---
 
     def test_template_is_exempt_from_runflow_and_portability_checks(self):

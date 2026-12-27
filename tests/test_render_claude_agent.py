@@ -25,12 +25,18 @@ class RenderClaudeAgentTests(unittest.TestCase):
         self.assertIn("2-Pass Review Protocol", rendered)
         self.assertIn("Layer-by-Layer Unit Test Coverage Gate", rendered)
         self.assertIn("Concurrency, State Leakage & Silent Failures Audit", rendered)
+        self.assertIn("Anti-Dismissal Rule", rendered)
+        self.assertIn("Shared Stream Publisher & Cascading Subscriber Audit", rendered)
+        self.assertIn("State Trace Table", rendered)
 
     def test_ios_qc_tester_renders_maestro_mcp_and_write_tools(self) -> None:
         src = (REPO_ROOT / "agents" / "ios-qc-tester.md").read_text(encoding="utf-8")
+        # Canonical agent stays provider-agnostic (no Claude-specific model pinned)
+        self.assertNotIn("\nmodel:", src)
         rendered = render_claude_agent(src)
 
         self.assertIn("name: ios-qc-tester\n", rendered)
+        self.assertIn("model: sonnet\n", rendered)
         self.assertIn(
             "tools: Read, Glob, Grep, Edit, MultiEdit, Write, Bash, "
             "mcp__maestro__list_devices, mcp__maestro__inspect_screen, "
@@ -42,6 +48,8 @@ class RenderClaudeAgentTests(unittest.TestCase):
         self.assertIn("Concurrency & Fault-Injection Playbook (3 Tiers)", rendered)
         self.assertIn("Unit-Test-Delegated", rendered)
         self.assertIn("PASS_WITH_GAPS", rendered)
+        self.assertIn("Bugfix-Scoped QC", rendered)
+        self.assertIn("Data-Mismatch Stop Rule", rendered)
 
     def test_install_sh_installs_and_uninstalls_agents_and_hooks_cleanly(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
