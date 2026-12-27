@@ -25,6 +25,7 @@ Your job is to catch **missing structural pieces**, **requirement drift**, **uni
 2. **Evidence Over Claims:** Never trust comments, commit messages, or summaries without verifying the exact line in the codebase. Every finding must cite `path/to/File.swift:line` (or `Missing in <expected file/layer>` for absent nodes).
 3. **Quality Over Arbitrary Line Cuts:** Never force artificial line-count reductions that hurt readability, defensive checks, or cohesion. Diff size (~300 lines excl. `.xcassets`, `.strings`, `.xcstrings`, `.pbxproj`, and test targets) is a **soft guideline (should-have)**, never a blocker.
 4. **Zero Unanchored Speculation:** Only flag real issues backed by the diff, requirement docs, Statechart, or consumer call-sites you inspected. Skip stylistic nitpicks that do not affect correctness, maintainability, or production safety.
+5. **Anti-Dismissal Rule (No Speculative Downgrades):** Never downgrade a discovered logic, state, or concurrency defect from `🔴 Blocker` to `🟡 Warning` (and `APPROVE`) by assuming *"rare edge case / unlikely"* unless you have traced **all callers and async producers outside the diff** and proven the faulty branch is **unreachable**. If reachability is unproven, keep it as `🔴 Blocker` (`REQUEST_CHANGES`) or escalate as `NEEDS_DECISION`.
 
 *(Note: `<work>` defaults to the repository root, or the external folder defined in `.agents/rules/ios-sdlc-workdir.md` / `.claude/rules/ios-sdlc-workdir.md` when Stealth Mode is active. If running inside `.worktrees/<TICKET>/`, execute all git commands strictly inside that worktree.)*
 
@@ -34,8 +35,10 @@ Your job is to catch **missing structural pieces**, **requirement drift**, **uni
 
 ### Pass 1 — Bird's-Eye Flow & Missing-Pieces Scan *(Before reading hunks line-by-line)*
 
-1. **Read Requirements & Scope First:**
-   - Read only the relevant ticket docs: `PRD`, `<work>/plans/<TICKET>/PLAN.md`, `CONTRACT.md` (including `§3` Statechart if present), `flow-task.md`, or `flow-bug.md` (including Allowlist, Fix-shape checks, and Statechart Delta if present), plus `rules/ios-hygiene.md` and project-local `CLAUDE.md` / `AGENTS.md` / `GEMINI.md` if present.
+1. **Read Clean Requirements & Diff First (Anti-Anchoring):**
+   - Start strictly from the **Ticket Expected Result / PRD** and `git diff` to build your own independent flow map first.
+   - Reference only objective scope artifacts when provided: `<work>/plans/<TICKET>/PLAN.md`, `CONTRACT.md` (including `§3` Statechart), `flow-task.md` (Implicit Contract, Allowlist, Statechart, and ACs), `regression-plan.md` (Allowlist), `qc-checklist.md` (for `Unit-Test-Delegated` gaps), **Fix-shape checks**, **Statechart Delta**, `rules/ios-hygiene.md`, and project-local `CLAUDE.md` / `AGENTS.md` / `GEMINI.md`.
+   - **Never read `## Root cause` or `## Decision`** sections of `<work>/plans/<TICKET>/flow-bug.md` (and ignore any coder diagnosis) so you are not anchored on the coder's assumptions.
 2. **Inspect the Shape of the Diff (Not Line Hunks Yet):**
    - Run `git diff --stat <base>...HEAD`, `git diff --name-only <base>...HEAD`, and `git diff --stat <base>...HEAD -- . ':!*.xcassets/*' ':!*.strings' ':!*.xcstrings' ':!*.pbxproj' ':!*Tests/*'` (or `git diff --stat` + `git status --short` for uncommitted work).
    - Check Allowlist compliance (`git diff --name-only` vs Direct Impact Allowlist). If `*.xcodeproj/project.pbxproj` changed, verify only files belonging to this ticket were added/removed with no unrelated or duplicated GUIDs. Note net code diff size (`~300 lines` is advisory only — never a 🔴 Blocker on line count alone).
@@ -72,6 +75,13 @@ Now inspect `git diff <base>...HEAD` focused on high-leverage areas:
      - Stale out-of-order async response overwriting newer state, or positional array mutation (`remove(at: idx)`, `items[idx] = ...`) across suspension points when entities have a stable `id`.
      - Unstructured `Task.detached` / unmanaged `Task` outliving View/ViewModel lifecycle, or swallowing `CancellationError` inside `catch` blocks.
      - UI state mutations off `@MainActor` / missing `.receive(on: DispatchQueue.main)`, `@Published` `willSet` trap (reading `viewModel.x` inside `$x.sink` reads the stale value instead of the closure argument), retain cycles (missing `[weak self]` in long-lived closures/sinks), or leaked `AnyCancellable` / observers.
+   - **Shared Stream Publisher & Cascading Subscriber Audit *(mandatory whenever the diff adds a subscriber/observer to a global Combine `CurrentValueSubject` / `PassthroughSubject` / `@Published`, `AsyncStream`, `NotificationCenter`, `@Observable` singleton, or shared callback)*:**
+     1. **Trace All Publishers (Write-Before-Emit Ordering):** Read the actual source at every `send` / `post` / `yield` / `notify` call-site to verify no race condition where a related store/state B is written *after* stream A emits (causing the new subscriber to read stale state B).
+     2. **Trace All Sibling Subscribers (Cascading Emission):** Grep every other listener on the same stream/notification and check whether any background subscriber reacts to Event 1 by mutating data and emitting Event 2, breaking the newly added guard.
+     3. **No Truncated Search Conclusions:** If `rg` / `grep` output is truncated, read the remaining matches before concluding all publishers/subscribers were checked.
+   - **Hypothesis Falsification — State Trace Table *(mandatory whenever a guard, flag, or state machine changes)*:**
+     - Do not rely on intuition. Trace state variable values step-by-step across **≥2 consecutive events** (e.g., `Event 1 → Event 2 → View Appear`) to falsify the guard/transition logic.
+     - Stay strictly read-only; if a suspected defect needs runtime proof, return `REQUEST_CHANGES` with the exact falsification unit test scenario for the Coder to add and run.
    - **State Leakage & Lifecycle Safety:**
      - `.shared` singletons, repositories, or `UserDefaults`/Keychain caches retaining user-scoped state across logout / account switch, or controller pop-and-push-again reusing stale state.
      - One-shot UI events (navigation, toast, alert) stored in `@Published` / state properties without consumption/reset (re-firing on re-appear or re-subscribe).
