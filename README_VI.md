@@ -169,3 +169,11 @@ Cú pháp đầy đủ, tham số và cờ lệnh được tài liệu hóa chi 
 | **`ios-qc-tester`** | Chỉ ghi test (`qc-checklist.md` + `.maestro/**`) | Thiết kế QC Test Plan độc lập phân loại 4 **Execution Modes** (`E2E-Real`, `E2E-Fault`, `E2E-Stress`, `Unit-Test-Delegated`), chạy **Playbook Concurrency & Fault-Injection 3 tầng** cho iOS Simulator qua Maestro + `suite-runner.py --install`, trả verdict `PASS` / `PASS_WITH_GAPS` / `FAIL` / `BLOCKED` để không bao giờ âm thầm bỏ qua lỗi mạng/race condition. |
 
 Hai agent này có thể gọi trực tiếp hoặc chạy song song tự động ở Phase 3 của `/ios-flow-task`, `/ios-flow-bug` và Phase C của `/ios-plan-slicing step`.
+
+---
+
+## Giấy phép (License)
+
+Phát hành theo giấy phép [MIT License](./LICENSE).
+
+*iOS, Swift, Xcode, Apple, Claude, Gemini, Antigravity, Maestro, Figma, Jira, GitLab, GitHub và Slack là thương hiệu thuộc sở hữu của các đơn vị tương ứng. Đây là bộ công cụ mã nguồn mở độc lập, không trực thuộc, không được tài trợ hay chứng nhận chính thức bởi bất kỳ đơn vị nào nêu trên.*
