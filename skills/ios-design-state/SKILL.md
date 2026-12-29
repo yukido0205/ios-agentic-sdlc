@@ -63,8 +63,8 @@ Follow `references/statechart-patterns.md` for standard Swift ViewModel patterns
    | `Submitting` | `Submit` | `—` | `IGNORE` | `—` |
    | `Cancelled` | `ApiSuccess` | `—` | `DROP` | `—` |
    ```
-   - **`IGNORE`**: Stay in current `State` and absorb duplicate user action (e.g., double-tap while `Submitting`).
-   - **`DROP`**: Discard stale async callback arriving after leaving the expected state (e.g., `ApiSuccess` arriving after `Cancel` or controller pop).
+   - **`IGNORE`**: Stay in current `State` and absorb duplicate user action (e.g., double-tap while `Submitting`, or concurrent `401` joining an active single-flight refresh `Task`).
+   - **`DROP`**: Discard stale async callback arriving after leaving the expected state or after a monotonic `epoch`/`requestId` advances (e.g., `ApiSuccess` resuming after `Cancel`/`Logout` across an `actor` suspension point, preventing zombie state resurrection — see TLA+-verified Pattern 5 in `references/statechart-patterns.md`).
    - **`*` / `ANY`**: Global transition valid from any non-terminal state (e.g., `SessionExpired -> LoggedOut`).
 3. **Lifecycle Recovery (1–2 lines):**
    - Explicitly state what happens on **App kill in background**, **Background → Foreground**, and **Pop & Push again** (e.g., `App kill in [Editing] restores persisted draft from storage; in [Submitting] resets to [Editing] without auto-resubmitting`).
