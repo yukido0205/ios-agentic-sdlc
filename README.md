@@ -95,6 +95,13 @@ Three lightweight scripts keep parallel runs isolated:
 /ios-flow-queue PAY-101 (bug: crash on pop), APP-105 (task: add date filter sheet)
 ```
 
+### Dual-Mode Jira & MR Watchers (`work-hours` & `after-hours`)
+
+Pin a single Coordinator session in the morning (`/ios-watch-jira start`) or run `.agents/scripts/watch-daemon.py` in the background at **0 LLM tokens while idle**:
+
+* **`work-hours` (08:30–18:00 Mon–Fri):** Python polls Jira & GitLab/GitHub MRs/PRs silently, runs 0-token Stage-1 Swift/ObjC stacktrace `git blame` + `BLOCK`/`WARNING`/`INFO` comment classification, and wakes the Coordinator session only when new items arrive — preserving all interactive Human Gates.
+* **`after-hours` (Evenings & Weekends):** Automatically switches to a parallel fresh-session worker pool (`.worktrees/<TICKET>`), selects the best option matching requirements (or drafts a blame-backed Jira re-assignment), verifies with `xcode-build.py` + Swift Testing/XCTest + `ios-code-reviewer` + `ios-qc-tester` (`--headless`), opens a **Draft MR/PR**, and writes a 2-tier **Morning Digest** (`plans/_overnight/YYYY-MM-DD/INDEX.md` + per-item detail files) for 5-minute morning review.
+
 ---
 
 ## Quick Start
@@ -141,7 +148,7 @@ To strip pure layout containers from `inspect_screen` responses before they ente
 
 ---
 
-## Skill Overview (11 Core Skills)
+## Skill Overview (13 Core Skills)
 
 Full syntax, arguments, and flags are documented in [`docs/COMMANDS.md`](./docs/COMMANDS.md).
 
@@ -157,6 +164,8 @@ Full syntax, arguments, and flags are documented in [`docs/COMMANDS.md`](./docs/
 | **Flow** | `/ios-flow-bug` | End-to-end bug workflow (*Diagnose* $\to$ *Fix* $\to$ *Prove* $\to$ *Ship*) with 3 approval gates. |
 | **Flow** | `/ios-flow-task` | Standalone sprint task workflow without an upfront contract file. |
 | **Flow** | `/ios-flow-queue` | Runs multiple iOS tickets concurrently in isolated git worktrees with batched approvals. |
+| **Watch** | `/ios-watch-jira` | Watches assigned Jira tickets: 2-stage Swift root-cause + `git blame` re-assign or fix (`work-hours` & `after-hours`). |
+| **Watch** | `/ios-watch-mr` | Creates Draft MRs/PRs and triages review feedback (`BLOCK` / `WARNING` / `INFO`) with mandatory code Claim Check. |
 | **Ship** | `/ios-ship-mr` | Audits Swift/`pbxproj` diffs against test logs and drafts conventional commits + PR/MR bodies. |
 
 ### Independent Subagents (`agents/`)

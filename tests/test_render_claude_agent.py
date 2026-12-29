@@ -55,7 +55,7 @@ class RenderClaudeAgentTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = pathlib.Path(tmp)
             res = subprocess.run(
-                [str(REPO_ROOT / "install.sh"), "--project", str(tmp_path), "--target", "all"],
+                [str(REPO_ROOT / "install.sh"), "--project", str(tmp_path), "--target", "all", "--with-root-scripts"],
                 capture_output=True,
                 text=True,
                 check=False,
@@ -75,7 +75,17 @@ class RenderClaudeAgentTests(unittest.TestCase):
             self.assertTrue(claude_reviewer.is_file() and not claude_reviewer.is_symlink())
             self.assertTrue(claude_qc.is_file() and not claude_qc.is_symlink())
             self.assertTrue(claude_settings.is_file())
-            self.assertFalse((tmp_path / "scripts").exists())  # opt-in via --with-root-scripts
+
+            for base in (tmp_path / ".agents", tmp_path / ".claude"):
+                self.assertTrue((base / "skills" / "ios-watch-jira" / "SKILL.md").is_file())
+                self.assertTrue((base / "skills" / "ios-watch-mr" / "SKILL.md").is_file())
+                self.assertTrue((base / "scripts" / "watch-daemon.py").is_file())
+                self.assertTrue((base / "scripts" / "watch-jira.py").is_file())
+                self.assertTrue((base / "scripts" / "watch-mr.py").is_file())
+                self.assertTrue((base / "scripts" / "watchers" / "config.py").is_file())
+
+            self.assertTrue((tmp_path / "scripts" / "watch-daemon.py").is_symlink())
+            self.assertTrue((tmp_path / "scripts" / "watchers" / "digest.py").is_file())
 
             settings_data = json.loads(claude_settings.read_text(encoding="utf-8"))
             self.assertIn("PreToolUse", settings_data.get("hooks", {}))
@@ -92,6 +102,8 @@ class RenderClaudeAgentTests(unittest.TestCase):
             self.assertFalse(agy_reviewer.exists())
             self.assertFalse(claude_reviewer.exists())
             self.assertFalse(claude_qc.exists())
+            self.assertFalse((tmp_path / ".agents" / "scripts" / "watch-daemon.py").exists())
+            self.assertFalse((tmp_path / ".agents" / "scripts" / "watchers").exists())
             settings_after = json.loads(claude_settings.read_text(encoding="utf-8"))
             self.assertNotIn("hooks", settings_after)
 

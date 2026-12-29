@@ -140,8 +140,8 @@ install_into_dir() {
 
   link_or_copy "$REPO_DIR/hooks/ios-guard.py" "$base_dir/hooks/ios-guard.py"
 
-  for script_name in init-worktree.sh init_worktree.py xcode-build.py maestro-mcp-wrapper.py; do
-    if [[ -f "$REPO_DIR/scripts/$script_name" ]]; then
+  for script_name in init-worktree.sh init_worktree.py xcode-build.py maestro-mcp-wrapper.py watch-daemon.py watch-jira.py watch-mr.py watchers; do
+    if [[ -e "$REPO_DIR/scripts/$script_name" ]]; then
       link_or_copy "$REPO_DIR/scripts/$script_name" "$base_dir/scripts/$script_name"
     fi
   done
@@ -169,7 +169,7 @@ uninstall_from_dir() {
   [[ -d "$base_dir" ]] || return 0
 
   rm -rf "$base_dir"/skills/ios-* "$base_dir"/agents/ios-*.md "$base_dir"/rules/ios-*.md "$base_dir/hooks/ios-guard.py"
-  for script_name in init-worktree.sh init_worktree.py xcode-build.py maestro-mcp-wrapper.py; do
+  for script_name in init-worktree.sh init_worktree.py xcode-build.py maestro-mcp-wrapper.py watch-daemon.py watch-jira.py watch-mr.py watchers; do
     if [[ -L "$base_dir/scripts/$script_name" && "$(readlink "$base_dir/scripts/$script_name")" == "$REPO_DIR/"* ]]; then
       rm -f "$base_dir/scripts/$script_name"
     fi
@@ -375,10 +375,12 @@ if [[ "$SCOPE" == "project" ]]; then
 
   if [[ "$WITH_ROOT_SCRIPTS" == "true" ]]; then
     mkdir -p "$PROJECT_DIR/scripts"
-    for script_name in init-worktree.sh init_worktree.py xcode-build.py maestro-mcp-wrapper.py; do
-      link_or_copy "$REPO_DIR/scripts/$script_name" "$PROJECT_DIR/scripts/$script_name"
+    for script_name in init-worktree.sh init_worktree.py xcode-build.py maestro-mcp-wrapper.py watch-daemon.py watch-jira.py watch-mr.py watchers; do
+      if [[ -e "$REPO_DIR/scripts/$script_name" ]]; then
+        link_or_copy "$REPO_DIR/scripts/$script_name" "$PROJECT_DIR/scripts/$script_name"
+      fi
     done
-    echo "✅ Installed Worktree, Build & MCP Wrapper Scripts -> $PROJECT_DIR/scripts/ ($MODE)"
+    echo "✅ Installed Worktree, Build, Watcher & MCP Wrapper Scripts -> $PROJECT_DIR/scripts/ ($MODE)"
   fi
 
   if [[ "$STEALTH" == "true" ]]; then
