@@ -95,6 +95,13 @@ Ba script gọn nhẹ giúp cô lập hoàn toàn các phiên chạy song song:
 /ios-flow-queue PAY-101 (bug: crash khi pop màn hình), APP-105 (task: thêm bộ lọc ngày)
 ```
 
+### Jira & MR Watchers 2 chế độ (`work-hours` & `after-hours`)
+
+Mở sẵn 1 Coordinator session buổi sáng (`/ios-watch-jira start`) hoặc chạy `.agents/scripts/watch-daemon.py` ở background với **0 token khi chờ**:
+
+* **`work-hours` (08:30–18:00 Thứ 2–Thứ 6):** Python tự poll Jira & GitLab/GitHub MR/PR ở 0 token, chạy `git blame` trên stacktrace Swift/ObjC + phân loại sơ bộ comment `BLOCK` / `WARNING` / `INFO`, và chỉ đánh thức Coordinator session khi có việc mới (giữ nguyên các Gate duyệt trực tiếp).
+* **`after-hours` (Sau giờ làm & Cuối tuần):** Tự động chuyển sang pool chạy song song các fresh worker độc lập trong `.worktrees/<TICKET>` — chọn phương án khớp yêu cầu nhất (hoặc soạn Re-assign Draft nếu blame chỉ rõ lỗi từ commit của author khác), kiểm chứng đầy đủ (`xcode-build.py` + Swift Testing/XCTest + `ios-code-reviewer` + `ios-qc-tester` `--headless`), tạo **Draft MR/PR**, và ghi **Morning Digest 2 tầng** (`plans/_overnight/YYYY-MM-DD/INDEX.md` + file chi tiết từng ticket/MR) để sáng hôm sau duyệt trong 5 phút.
+
 ---
 
 ## Bắt đầu nhanh (Quick Start)
@@ -141,7 +148,7 @@ chmod +x install.sh
 
 ---
 
-## Tổng quan 11 Skills
+## Tổng quan 13 Skills
 
 Cú pháp đầy đủ, tham số và cờ lệnh được tài liệu hóa chi tiết tại [`docs/COMMANDS.md`](./docs/COMMANDS.md).
 
@@ -157,6 +164,8 @@ Cú pháp đầy đủ, tham số và cờ lệnh được tài liệu hóa chi 
 | **Flow** | `/ios-flow-bug` | Quy trình fix bug khép kín (*Diagnose* $\to$ *Fix* $\to$ *Prove* $\to$ *Ship*) với 3 chốt duyệt. |
 | **Flow** | `/ios-flow-task` | Quy trình triển khai task độc lập trong sprint không cần file contract từ đầu. |
 | **Flow** | `/ios-flow-queue` | Chạy song song nhiều ticket iOS trong các git worktree cô lập với duyệt Gate theo lô. |
+| **Watch** | `/ios-watch-jira` | Theo dõi Jira được assign: chẩn đoán Swift root cause + `git blame` để re-assign hoặc tự fix (`work-hours` & `after-hours`). |
+| **Watch** | `/ios-watch-mr` | Tự tạo Draft MR/PR và phân loại feedback `BLOCK` / `WARNING` / `INFO` kèm đối chiếu code thật (Claim Check). |
 | **Ship** | `/ios-ship-mr` | Kiểm toán Swift/`pbxproj` diff đối chiếu log test và soạn conventional commit + mô tả PR/MR. |
 
 ### Sub-Agent độc lập (`agents/`)

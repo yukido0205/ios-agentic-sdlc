@@ -2,11 +2,11 @@
 
 > ← Back to [README.md](../README.md) | [Tiếng Việt (README_VI.md)](../README_VI.md)
 
-Complete syntax, arguments, flags, inputs, outputs, and manual setup paths for all 11 iOS skills, parallel isolation scripts, and pre-tool guards.
+Complete syntax, arguments, flags, inputs, outputs, and manual setup paths for all 13 iOS skills, parallel isolation scripts, watchers, and pre-tool guards.
 
 ---
 
-## 1. Detailed Skill Reference (11 Core iOS Skills)
+## 1. Detailed Skill Reference (13 Core iOS Skills)
 
 ### 1.1. `ios-plan-feature` — Lean Requirements & User Stories
 - **When to Use:** Starting a new iOS feature from a raw PRD, Figma link, Jira epic, or vague request.
@@ -156,6 +156,52 @@ Complete syntax, arguments, flags, inputs, outputs, and manual setup paths for a
 
 ---
 
+### 1.12. `ios-watch-jira` — Dual-Mode Assigned Jira Watcher & Ownership Triage
+- **When to Use:** Pinning a 0-token Coordinator session all day (`/ios-watch-jira start`), triaging newly assigned iOS Jira bugs/tasks (`ios-test-hunter` + 2-stage Swift/ObjC `author_blame.py`), or reviewing overnight autonomous Draft MRs/PRs.
+- **Trigger / Commands:**
+  ```bash
+  # Pin 1 Coordinator session (0 LLM tokens while idle; switches to after-hours worker pool overnight)
+  /ios-watch-jira start
+
+  # Triage a single ticket or run one poll cycle
+  /ios-watch-jira APP-8092 --mode work-hours
+  /ios-watch-jira once
+  /ios-watch-jira digest
+  ```
+- **CLI Entrypoint (`.agents/scripts/watch-jira.py` & `.agents/scripts/watch-daemon.py`):**
+  ```bash
+  # 24/7 day-to-overnight daemon (auto-attaches macOS caffeinate; auto-detects Claude Code or Antigravity)
+  python3 .agents/scripts/watch-daemon.py --daemon --auto-spawn
+
+  # 0-token blocking wakeup inside a pinned Coordinator session
+  python3 .agents/scripts/watch-daemon.py --wait-for-event --interval 180
+
+  python3 .agents/scripts/watch-jira.py --once --mode after-hours --dry-run
+  python3 .agents/scripts/watch-jira.py --apply-reassign APP-8092 --assignee "<account_id>" --comment-from-digest plans/_overnight/2026-12-29/jira-APP-8092.md
+  ```
+- **Outputs:** Ownership blame report (`REASSIGN_CANDIDATE` vs `FIX_MYSELF`), interactive Gate 1 or autonomous overnight Draft MR/PR, and 2-tier Morning Digest (`plans/_overnight/YYYY-MM-DD/INDEX.md` + `jira-<TICKET>.md`).
+
+---
+
+### 1.13. `ios-watch-mr` — Draft MR Creator & `BLOCK` / `WARNING` / `INFO` Feedback Watcher
+- **When to Use:** Automatically creating tracked Draft MRs/PRs from `/ios-ship-mr` output and triaging unresolved GitLab/GitHub review discussions with mandatory Swift/ObjC code Claim Check.
+- **Trigger / Commands:**
+  ```bash
+  /ios-watch-mr
+  /ios-watch-mr 412 --mode work-hours
+  /ios-watch-mr create APP-8092
+  /ios-watch-mr digest
+  ```
+- **CLI Entrypoint (`.agents/scripts/watch-mr.py`):**
+  ```bash
+  python3 .agents/scripts/watch-mr.py --once --dry-run
+  python3 .agents/scripts/watch-mr.py --create-mr --ticket APP-8092 --title "fix(checkout): guard empty cart (APP-8092)" --body-file plans/APP-8092/mr-draft.md
+  python3 .agents/scripts/watch-mr.py --post-reply --mr 412 --discussion "<disc_id>" --message "Fixed in abc1234 with Swift Testing unit test."
+  ```
+- **Outputs:** `BLOCK` / `WARNING` / `INFO` triage table, verified fix commits on the MR/PR branch, and ready-to-post draft replies in `plans/_overnight/YYYY-MM-DD/mr-<MR_ID>.md`.
+
+---
+
 ## 2. Parallel Agent Isolation Scripts & Pre-Tool Guards
 
 ### iOS Worktree Initializer (`.agents/scripts/init-worktree.sh`)
@@ -180,6 +226,29 @@ Runs natively in `<20ms` across both **Antigravity** and **Claude Code**:
 - **`[multi-simulator-guard]`:** Blocks un-isolated `xcrun simctl (install|launch|terminate|uninstall) booted` commands when $\ge 2$ iOS Simulators are booted.
 - **`[worktree-build-guard]`:** Blocks raw `xcodebuild` inside `.worktrees/` (enforces `xcode-build.py` OS-flock build semaphore).
 - **`[protected-branch-push-guard]`:** Blocks direct `git push` to protected branches (`main`, `master`, `develop`, `release/*`).
+
+### Dual-Mode Jira & MR Watcher Configuration (`.agents/watcher-config.json`)
+Set environment variables `JIRA_BASE_URL`, `JIRA_EMAIL` (Jira Cloud), `JIRA_API_TOKEN`, and `GITLAB_TOKEN` / `GITHUB_TOKEN` (or authenticate `glab` / `gh` CLI), and optionally customize `.agents/watcher-config.json`:
+```json
+{
+  "schedule": {
+    "work_hours": "08:30-18:00",
+    "work_days": ["mon", "tue", "wed", "thu", "fri"],
+    "poll_interval_seconds": 180,
+    "auto_spawn_work_hours": true,
+    "caffeinate_macos": true
+  },
+  "git_host": { "provider": "auto", "target_branch": "develop" },
+  "after_hours": {
+    "session_driver": "auto",
+    "antigravity_model": "pro",
+    "max_concurrent_runs": 2,
+    "auto_create_draft_mr": true,
+    "allow_jira_reassign": false,
+    "allow_auto_reply_info": false
+  }
+}
+```
 
 ---
 
@@ -233,7 +302,11 @@ ios-agentic-sdlc/
 │   ├── init-worktree.sh          # Native iOS Worktree initializer (<0.2s)
 │   ├── init_worktree.py          # Cross-platform Python iOS worktree initializer
 │   ├── maestro-mcp-wrapper.py    # Layout-only node filter proxy for Maestro MCP (XML/JSON/CSV)
-│   └── render_claude_agent.py    # Renders Antigravity subagents into Claude Code format
+│   ├── render_claude_agent.py    # Renders Antigravity subagents into Claude Code format
+│   ├── watch-daemon.py           # Unified 0-token Jira + MR watcher daemon (--wait-for-event / --daemon)
+│   ├── watch-jira.py             # Jira assigned-ticket watcher & 1-command morning re-assign CLI
+│   ├── watch-mr.py               # Draft MR/PR creator & BLOCK/WARNING/INFO feedback watcher CLI
+│   └── watchers/                 # Shared zero-dep core (config, state, Swift blame, classifier, providers, digest)
 ├── hooks/
 │   ├── hooks.json                # PreToolUse lifecycle hook configuration (Antigravity / Gemini CLI)
 │   └── ios-guard.py              # <20ms dual-protocol PreToolUse mechanical guard
@@ -251,6 +324,9 @@ ios-agentic-sdlc/
 │   ├── ios-flow-bug/             # End-to-end iOS bug fix orchestrator with 3 approval gates
 │   ├── ios-flow-task/            # Standalone iOS sprint task orchestrator with 3 approval gates
 │   ├── ios-flow-queue/           # Multi-ticket parallel orchestrator in isolated git worktrees
+│   ├── ios-watch-jira/           # Dual-mode Jira Swift root-cause + git-blame watcher & overnight Draft MR flow
+│   ├── ios-watch-mr/             # Dual-mode Draft MR/PR creator & BLOCK/WARNING/INFO feedback triage
 │   └── ios-ship-mr/              # Audit Swift/pbxproj diff against test logs & draft commit/MR body
+├── specs/tla/                    # TLA+ concurrency specs & pure-Python exhaustive BFS verifier
 └── tests/                        # Self-contained Python unit tests (guards, wrappers, runner, validators)
 ```
