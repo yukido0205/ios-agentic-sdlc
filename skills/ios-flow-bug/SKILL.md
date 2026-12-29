@@ -95,7 +95,7 @@ Show: repro result, root cause (≤ 6 bullets), track & why, **Blast Radius (All
 
 ## Phase 2 — Fix
 
-1. **Branch:** `bugfix/<TICKET>-<slug>` (or repo convention) from base branch. Dirty tree → ask first.
+1. **Branch:** `bugfix/<TICKET>-<slug>` (or repo convention) from base branch. If already inside a pre-provisioned `.worktrees/<TICKET>` whose branch lacks `-<slug>` or uses a generic prefix, rename it in place (`git branch -m bugfix/<TICKET>-<slug>`). Dirty tree → ask first.
 2. **Baseline:** Run the feature's unit tests on clean HEAD and record suites + counts under **Baseline**.
 3. **Implement Decision:** Follow `rules/ios-hygiene.md` ("Why"-only comments, verified claims) and project `CLAUDE.md` if present.
 4. **YAGNI & Simplify (`rules/ios-hygiene.md` §3):** Flatten with `guard`, remove debug `print`s, eliminate force unwraps (`!`/`as!`), and strip speculative abstractions or test-only `public` visibility.

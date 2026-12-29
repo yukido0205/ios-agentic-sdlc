@@ -245,6 +245,183 @@ class TestIosGuard(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(out["decision"], "allow")
 
+    def test_multiedit_batch_edits_and_legacy_file_tools_enforced(self):
+        # 1) Claude MultiEdit with coordinate tap in second chunk
+        rc1, out1 = run_hook(
+            {
+                "tool_name": "MultiEdit",
+                "tool_input": {
+                    "file_path": ".maestro/APP-101/ac-01-pay.yaml",
+                    "edits": [
+                        {"old_string": "tapOn: 'Old'", "new_string": "tapOn: 'New'"},
+                        {"old_string": "tapOn: 'Next'", "new_string": "tapOn:\n    point: 200, 450"},
+                    ],
+                },
+            }
+        )
+        self.assertEqual(rc1, 0)
+        self.assertEqual(out1["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIn("Hardcoded coordinate tap", out1["hookSpecificOutput"]["permissionDecisionReason"])
+
+        # 2) Antigravity edit_file batch Edits with coordinate tap in second chunk
+        rc2, out2 = run_hook(
+            {
+                "toolCall": {
+                    "name": "edit_file",
+                    "args": {
+                        "Path": ".maestro/APP-101/ac-01-pay.yaml",
+                        "Edits": [
+                            {"Target": "tapOn: 'Old'", "Replacement": "tapOn: 'New'"},
+                            {"Target": "tapOn: 'Next'", "Replacement": "tapOn:\n    point: 200, 450"},
+                        ],
+                    },
+                }
+            }
+        )
+        self.assertEqual(rc2, 0)
+        self.assertEqual(out2["decision"], "deny")
+        self.assertIn("Hardcoded coordinate tap", out2["reason"])
+
+        # 3) Legacy write_to_file / replace_file_content / multi_replace_file_content
+        rc3, out3 = run_hook(
+            {
+                "toolCall": {
+                    "name": "write_to_file",
+                    "args": {
+                        "TargetFile": ".maestro/APP-101/ac-03-pay.yaml",
+                        "CodeContent": "appId: com.example.app\n---\n- tapOn: 'Pay'\n",
+                    },
+                }
+            }
+        )
+        self.assertEqual(rc3, 0)
+        self.assertEqual(out3["decision"], "deny")
+        self.assertIn("Missing assertion", out3["reason"])
+
+        rc3b, out3b = run_hook(
+            {
+                "toolCall": {
+                    "name": "replace_file_content",
+                    "args": {
+                        "TargetFile": ".maestro/APP-101/ac-03-pay.yaml",
+                        "ReplacementContent": "- tapOn:\n    point: 10, 20\n",
+                    },
+                }
+            }
+        )
+        self.assertEqual(rc3b, 0)
+        self.assertEqual(out3b["decision"], "deny")
+
+        rc4, out4 = run_hook(
+            {
+                "toolCall": {
+                    "name": "multi_replace_file_content",
+                    "args": {
+                        "TargetFile": ".maestro/APP-101/ac-02-pay.yaml",
+                        "ReplacementChunks": [{"ReplacementContent": "- tapOn:\n    point: 50, 80\n"}],
+                    },
+                }
+            }
+        )
+        self.assertEqual(rc4, 0)
+        self.assertEqual(out4["decision"], "deny")
+
+        # 4) write_file with Append=True does not falsely reject partial appended lines
+        rc5, out5 = run_hook(
+            {
+                "toolCall": {
+                    "name": "write_file",
+                    "args": {
+                        "Path": ".maestro/APP-101/ac-01-pay.yaml",
+                        "Append": True,
+                        "Content": "- tapOn: 'Confirm'\n",
+                    },
+                }
+            }
+        )
+        self.assertEqual(rc5, 0)
+        self.assertEqual(out5["decision"], "allow")
+
+    def test_standalone_copy_without_session_transcript_fails_open(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            isolated_hook = pathlib.Path(tmp) / "hooks" / "ios-guard.py"
+            isolated_hook.parent.mkdir(parents=True)
+            isolated_hook.write_text(HOOK_SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
+
+            proc1 = subprocess.run(
+                [sys.executable, str(isolated_hook)],
+                input=json.dumps({"tool_name": "Bash", "tool_input": {"command": "echo ok"}}),
+                capture_output=True,
+                text=True,
+                cwd=tmp,
+                timeout=5,
+            )
+            self.assertEqual(proc1.returncode, 0, msg=proc1.stderr)
+            self.assertEqual(json.loads(proc1.stdout)["hookSpecificOutput"]["permissionDecision"], "allow")
+
+            env = os.environ.copy()
+            env["SUITE_RUNNER_ALLOW_HEADLESS"] = "0"
+            proc2 = subprocess.run(
+                [sys.executable, str(isolated_hook)],
+                input=json.dumps(
+                    {
+                        "tool_name": "Bash",
+                        "tool_input": {"command": "python3 suite-runner.py .maestro/APP-1/ --headless"},
+                    }
+                ),
+                capture_output=True,
+                text=True,
+                env=env,
+                cwd=tmp,
+                timeout=5,
+            )
+            self.assertEqual(proc2.returncode, 0, msg=proc2.stderr)
+            self.assertEqual(json.loads(proc2.stdout)["hookSpecificOutput"]["permissionDecision"], "ask")
+
+    def test_protected_branch_push_guard_blocks_protected_and_allows_feature_or_dry_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp) / "repo"
+            repo.mkdir()
+            subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.email", "ci@example.com"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.name", "CI"], cwd=repo, check=True)
+            (repo / "README.md").write_text("hi\n", encoding="utf-8")
+            subprocess.run(["git", "add", "README.md"], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True)
+
+            # 1) Implicit `git push` while checked out on `main` -> deny
+            rc1, out1 = run_hook(
+                {"tool_name": "Bash", "tool_input": {"command": "git push"}},
+                cwd=repo,
+            )
+            self.assertEqual(rc1, 0)
+            self.assertEqual(out1["hookSpecificOutput"]["permissionDecision"], "deny")
+            self.assertIn("[protected-branch-push-guard]", out1["hookSpecificOutput"]["permissionDecisionReason"])
+
+            # 2) Explicit refspec to release/* -> deny
+            rc2, out2 = run_hook(
+                {"toolCall": {"name": "run_command", "args": {"CommandLine": "git push origin HEAD:release/2.1.0"}}},
+                cwd=repo,
+            )
+            self.assertEqual(rc2, 0)
+            self.assertEqual(out2["decision"], "deny")
+            self.assertIn("release/2.1.0", out2["reason"])
+
+            # 3) Dry-run push on main and feature branch push -> allow
+            rc3, out3 = run_hook(
+                {"tool_name": "Bash", "tool_input": {"command": "git push --dry-run origin main"}},
+                cwd=repo,
+            )
+            self.assertEqual(rc3, 0)
+            self.assertEqual(out3["hookSpecificOutput"]["permissionDecision"], "allow")
+
+            rc4, out4 = run_hook(
+                {"tool_name": "Bash", "tool_input": {"command": "git push -u origin bugfix/PAY-101-crash"}},
+                cwd=repo,
+            )
+            self.assertEqual(rc4, 0)
+            self.assertEqual(out4["hookSpecificOutput"]["permissionDecision"], "allow")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -23,7 +23,7 @@ Asking an agent to build an entire feature in one shot leads to hallucinated API
 * **`/ios-design-state`** models non-trivial ViewModel / Actor state machines as a compact Mermaid `stateDiagram-v2` + Transition & Guard Table (`IGNORE` for double-tap, `DROP` for stale async callbacks), validated statically in 0 tokens via `validate-statechart.py`.
 
 ### 2. Protects Xcode Hygiene & Prevents Regression Bugs
-* **`hooks/ios-guard.py` (`<20ms`, 0 tokens)** runs natively on both Antigravity and Claude Code before `write_file`, `edit_file`, or `run_command` to block `xcodebuild` calls without `-derivedDataPath`, un-isolated `xcrun simctl ... booted` commands when multiple simulators are booted, coordinate taps (`point:`) in Maestro YAML, and raw `maestro test` CLI floods.
+* **`hooks/ios-guard.py` (`<20ms`, 0 tokens)** runs natively on both Antigravity and Claude Code before file edits or shell commands to block `xcodebuild` calls without `-derivedDataPath`, un-isolated `xcrun simctl ... booted` commands when multiple simulators are booted, direct `git push` to protected branches (`main`/`master`/`develop`/`release/*`), coordinate taps (`point:`) in Maestro YAML, and raw `maestro test` CLI floods.
 * **`/ios-test-hunter` + `/ios-guard-blast`** separate diagnosis from editing: the agent must trace the root cause in read-only mode (checking Swift Concurrency cancellation, Combine `@Published` `willSet` traps, retain cycles, and decoding mismatches) and lock an explicit **Allowlist** of files before touching production code.
 
 ### 3. Verifies Changes on iOS Simulator Without Token Bloat

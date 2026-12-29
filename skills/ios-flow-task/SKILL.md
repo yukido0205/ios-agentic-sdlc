@@ -73,7 +73,7 @@ Wait for user decision. Record user response under **Decision & Step Ladder**.
 
 ## Phase 2 — Build (Scoped & Decoupled)
 
-1. **Branch & Workspace:** Branch `feat/<TICKET>-<slug>` from base. When running parallel agents, execute inside `.worktrees/<TICKET>` (initialized via `.agents/scripts/init-worktree.sh`).
+1. **Branch & Workspace:** Branch `feat/<TICKET>-<slug>` from base. When running parallel agents, execute inside `.worktrees/<TICKET>` (initialized via `python3 .agents/scripts/init_worktree.py <TICKET> --type task --slug <slug>` or `.agents/scripts/init-worktree.sh`; if pre-provisioned without `-<slug>`, rename in place via `git branch -m feat/<TICKET>-<slug>`).
 2. **Baseline:** Run feature unit tests on clean HEAD to capture baseline count.
 3. **Implementation under `rules/ios-hygiene.md`:**
    - Code strictly the current step.

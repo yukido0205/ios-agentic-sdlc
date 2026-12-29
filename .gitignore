@@ -22,3 +22,6 @@ work/
 progress.log
 issues/
 *.tmp
+
+# Git worktrees for parallel agent sessions
+.worktrees/

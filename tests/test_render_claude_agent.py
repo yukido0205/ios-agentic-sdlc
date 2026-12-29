@@ -139,6 +139,41 @@ class RenderClaudeAgentTests(unittest.TestCase):
                     import shutil
                     shutil.rmtree(work_sample)
 
+    def test_install_sh_copy_mode_strips_pycache_and_frontmatter_and_duplicates_clean(self) -> None:
+        pycache_dir = REPO_ROOT / "skills" / "ios-test-runner" / "scripts" / "__pycache__"
+        pycache_dir.mkdir(parents=True, exist_ok=True)
+        dummy_pyc = pycache_dir / "_install_copy_probe.cpython-311.pyc"
+        dummy_pyc.write_bytes(b"\x00\x01\x02\x03")
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                res = subprocess.run(
+                    [str(REPO_ROOT / "install.sh"), "--project", tmp, "--target", "all", "--copy"],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(res.returncode, 0, msg=res.stderr)
+                tmp_path = pathlib.Path(tmp)
+                self.assertEqual(list(tmp_path.rglob("__pycache__")), [])
+                self.assertEqual(list(tmp_path.rglob("*.pyc")), [])
+        finally:
+            dummy_pyc.unlink(missing_ok=True)
+
+        md_targets = sorted(list((REPO_ROOT / "skills").rglob("SKILL.md")) + list((REPO_ROOT / "agents").glob("*.md")))
+        self.assertGreaterEqual(len(md_targets), 12)
+        for md in md_targets:
+            lines = md.read_text(encoding="utf-8").splitlines()
+            self.assertGreaterEqual(len(lines), 3, msg=str(md))
+            self.assertEqual(lines[0], "---", msg=f"Trailing whitespace on opening --- in {md}")
+            closing_idx = next((i for i in range(1, min(len(lines), 40)) if lines[i].strip() == "---"), None)
+            self.assertIsNotNone(closing_idx, msg=f"Missing closing --- in {md}")
+            self.assertEqual(lines[closing_idx], "---", msg=f"Trailing whitespace on closing --- in {md}")
+
+        plan_templates = list((REPO_ROOT / "skills").rglob("PLAN.template.md"))
+        extract_scripts = list((REPO_ROOT / "skills").rglob("extract-acceptance.sh"))
+        self.assertEqual(plan_templates, [REPO_ROOT / "skills" / "ios-plan-feature" / "assets" / "PLAN.template.md"])
+        self.assertEqual(extract_scripts, [REPO_ROOT / "skills" / "ios-test-author" / "scripts" / "extract-acceptance.sh"])
+
 
 if __name__ == "__main__":
     unittest.main()

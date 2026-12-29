@@ -2,7 +2,7 @@
 # scripts/init-worktree.sh — Thin shell entrypoint delegating to scripts/init_worktree.py
 #
 # Usage:
-#   ./scripts/init-worktree.sh <TICKET> [--branch <name>] [--from <ref>] [--link-pods]
+#   ./scripts/init-worktree.sh <TICKET> [--type bug|task|slice] [--slug <slug>] [--branch <name>] [--from <ref>] [--link-pods]
 
 set -euo pipefail
 

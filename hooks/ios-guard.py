@@ -5,25 +5,34 @@ ios-guard.py — Fast (<20ms) PreToolUse mechanical guardrails for iOS Agentic S
 Supports both Antigravity/Gemini CLI (`toolCall` -> `{"decision": ...}`) and Claude Code
 (`tool_name`/`tool_input` -> `{"hookSpecificOutput": ...}`) protocols.
 
-Enforces 5 hard rules before a tool executes:
+Enforces 6 hard rules before a tool executes:
 1. [maestro-static-gate] Blocks invalid Maestro YAML filenames, coordinate taps (`point:`), and missing assertions.
 2. [xcodebuild-safety-guard] Blocks mutating `xcodebuild` calls without `-derivedDataPath` (prevents shared DerivedData corruption).
 3. [command-safety-guard] Blocks raw `maestro test` CLI calls (enforces `suite-runner.py`), blocks unrequested `--headless`,
    and prompts confirmation on destructive Git / Simulator commands.
 4. [multi-simulator-guard] Blocks un-isolated `xcrun simctl ... booted` targets when >= 2 iOS Simulators are booted.
 5. [worktree-build-guard] Enforces `xcode-build.py` OS-flock wrapper inside `.worktrees/` to prevent concurrent Xcode RAM spikes.
+6. [protected-branch-push-guard] Blocks direct `git push` to protected branches (`main`, `master`, `develop`, `release/*`).
 """
 
 from __future__ import annotations
 
-import datetime as dt
-import glob
 import json
 import os
 import pathlib
 import re
+import shlex
 import subprocess
 import sys
+
+_SHARED_SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[1] / "skills" / "ios-test-runner" / "scripts"
+if _SHARED_SCRIPTS_DIR.is_dir() and str(_SHARED_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SHARED_SCRIPTS_DIR))
+
+try:
+    import session_transcript
+except Exception:
+    session_transcript = None  # type: ignore[assignment]
 
 # --- Regex patterns aligned with skills/ios-test-author/scripts/validate-flow.py ---
 MAESTRO_FILE_RE = re.compile(r"^(ac-\d{2}-[a-z0-9-]+\.yaml|_.*\.yaml)$")
@@ -56,6 +65,225 @@ RAW_XCODEBUILD_SEG_RE = re.compile(
 XCODEBUILD_READ_ONLY_RE = re.compile(
     r"(?:^|\s)-(version|showsdks|list|showBuildSettings|showdestinations|help|usage|checkFirstLaunchStatus)\b"
 )
+
+PROTECTED_EXACT_BRANCHES = {"main", "master", "develop"}
+GIT_GLOBAL_OPTS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"}
+GIT_PUSH_OPTS_WITH_VALUE = {"-o", "--push-option", "--repo", "--receive-pack", "--exec"}
+
+
+def _is_protected_branch_name(branch: str) -> bool:
+    b = branch.strip()
+    if b.startswith("refs/heads/"):
+        b = b[len("refs/heads/") :]
+    return b in PROTECTED_EXACT_BRANCHES or b.startswith("release/")
+
+
+def _current_git_branch(cwd: pathlib.Path, extra_git_args: tuple[str, ...] = ()) -> str:
+    """Resolve currently checked-out local branch name in `cwd`, or '' on detached HEAD / non-repo."""
+    try:
+        res = subprocess.run(
+            ["git", "-C", str(cwd), *extra_git_args, "symbolic-ref", "--quiet", "--short", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=1.0,
+            check=False,
+        )
+        return res.stdout.strip() if res.returncode == 0 else ""
+    except Exception:
+        return ""
+
+
+def _first_local_protected_branch(cwd: pathlib.Path, extra_git_args: tuple[str, ...] = ()) -> str | None:
+    """Return first local protected branch name present in `cwd` (for `git push --all` / `--mirror` / `:`)."""
+    cur = _current_git_branch(cwd, extra_git_args)
+    if cur and _is_protected_branch_name(cur):
+        return cur
+    try:
+        res = subprocess.run(
+            ["git", "-C", str(cwd), *extra_git_args, "for-each-ref", "--format=%(refname:short)", "refs/heads/"],
+            capture_output=True,
+            text=True,
+            timeout=1.0,
+            check=False,
+        )
+        if res.returncode == 0:
+            for line in res.stdout.splitlines():
+                if _is_protected_branch_name(line):
+                    return line.strip()
+    except Exception:
+        pass
+    return None
+
+
+def _resolve_dir_arg(raw_dir: str, base_cwd: pathlib.Path) -> pathlib.Path:
+    cand = pathlib.Path(os.path.expanduser(raw_dir))
+    return (cand if cand.is_absolute() else (base_cwd / cand)).resolve()
+
+
+def _strip_subshell_parens(seg: str) -> tuple[str, int, int]:
+    """Strip outer subshell/group delimiters `(` / `)` around a command segment, returning `(clean, opens, closes)`."""
+    s = seg.strip()
+    opens = 0
+    closes = 0
+    while s.startswith("("):
+        opens += 1
+        s = s[1:].lstrip()
+    while s.endswith(")"):
+        closes += 1
+        s = s[:-1].rstrip()
+    return s, opens, closes
+
+
+def _detect_protected_branch_push(cmd: str) -> str | None:
+    """Return protected branch name if command pushes directly to main/master/develop/release/*."""
+    seg_cwd = pathlib.Path.cwd().resolve()
+    cwd_stack: list[pathlib.Path] = []
+    segments = [seg.strip() for seg in re.split(r"(?:&&|\|\||[;\n|])", cmd) if seg.strip()]
+    for raw_seg in segments:
+        seg, opens, closes = _strip_subshell_parens(raw_seg)
+        for _ in range(opens):
+            cwd_stack.append(seg_cwd)
+
+        try:
+            try:
+                tokens = shlex.split(seg)
+            except ValueError:
+                tokens = seg.split()
+            while tokens and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[0]):
+                tokens.pop(0)
+            if not tokens:
+                continue
+
+            if tokens[0] == "cd":
+                cd_args = tokens[1:]
+                while cd_args and cd_args[0].startswith("-") and cd_args[0] != "-":
+                    flag = cd_args.pop(0)
+                    if flag == "--":
+                        break
+                if not cd_args:
+                    seg_cwd = pathlib.Path.home().resolve()
+                elif cd_args[0] != "-":
+                    seg_cwd = _resolve_dir_arg(cd_args[0], seg_cwd)
+                continue
+
+            if os.path.basename(tokens[0]) != "git":
+                continue
+
+            git_cwd = seg_cwd
+            extra_git_args: list[str] = []
+            idx = 1
+            while idx < len(tokens):
+                tok = tokens[idx]
+                if tok in GIT_GLOBAL_OPTS_WITH_VALUE:
+                    if idx + 1 < len(tokens):
+                        val = tokens[idx + 1]
+                        if tok == "-C":
+                            git_cwd = _resolve_dir_arg(val, git_cwd)
+                        elif tok in ("--git-dir", "--work-tree"):
+                            extra_git_args.extend([tok, str(_resolve_dir_arg(val, git_cwd))])
+                    idx += 2
+                    continue
+                if tok.startswith("-C") and len(tok) > 2:
+                    git_cwd = _resolve_dir_arg(tok[2:], git_cwd)
+                    idx += 1
+                    continue
+                if tok.startswith("--git-dir="):
+                    extra_git_args.extend(["--git-dir", str(_resolve_dir_arg(tok.split("=", 1)[1], git_cwd))])
+                    idx += 1
+                    continue
+                if tok.startswith("--work-tree="):
+                    extra_git_args.extend(["--work-tree", str(_resolve_dir_arg(tok.split("=", 1)[1], git_cwd))])
+                    idx += 1
+                    continue
+                if tok.startswith("-"):
+                    idx += 1
+                    continue
+                break
+
+            if idx >= len(tokens) or tokens[idx] != "push":
+                continue
+
+            extra_tuple = tuple(extra_git_args)
+            push_tokens = tokens[idx + 1 :]
+            is_dry_run = False
+            is_tags_only = False
+            is_all_or_mirror = False
+            positionals: list[str] = []
+            j = 0
+            while j < len(push_tokens):
+                tok = push_tokens[j]
+                if tok == "--":
+                    positionals.extend(push_tokens[j + 1 :])
+                    break
+                if tok in ("--dry-run", "-n"):
+                    is_dry_run = True
+                    j += 1
+                    continue
+                if tok == "--tags":
+                    is_tags_only = True
+                    j += 1
+                    continue
+                if tok in ("--all", "--branches", "--mirror"):
+                    is_all_or_mirror = True
+                    j += 1
+                    continue
+                if tok in GIT_PUSH_OPTS_WITH_VALUE:
+                    j += 2
+                    continue
+                if any(tok.startswith(opt + "=") for opt in GIT_PUSH_OPTS_WITH_VALUE) or (
+                    tok.startswith("-o") and len(tok) > 2
+                ):
+                    j += 1
+                    continue
+                if tok.startswith("-"):
+                    j += 1
+                    continue
+                positionals.append(tok)
+                j += 1
+
+            if is_dry_run:
+                continue
+
+            if is_all_or_mirror:
+                prot = _first_local_protected_branch(git_cwd, extra_tuple)
+                if prot:
+                    return prot
+
+            if len(positionals) >= 2:
+                for refspec in positionals[1:]:
+                    if ":" in refspec:
+                        raw_src, raw_dst = refspec.split(":", 1)
+                        src = raw_src.lstrip("+").strip()
+                        dst = raw_dst.lstrip("+").strip()
+                        if not src and not dst:
+                            prot = _first_local_protected_branch(git_cwd, extra_tuple)
+                            if prot:
+                                return prot
+                            continue
+                        target_ref = dst if dst else src
+                    else:
+                        target_ref = refspec.lstrip("+").strip()
+
+                    if target_ref.startswith("refs/tags/"):
+                        continue
+                    if target_ref in ("HEAD", "@"):
+                        cur = _current_git_branch(git_cwd, extra_tuple)
+                        if cur and _is_protected_branch_name(cur):
+                            return cur
+                        continue
+                    if _is_protected_branch_name(target_ref):
+                        return target_ref[len("refs/heads/") :] if target_ref.startswith("refs/heads/") else target_ref
+            else:
+                if is_tags_only:
+                    continue
+                cur = _current_git_branch(git_cwd, extra_tuple)
+                if cur and _is_protected_branch_name(cur):
+                    return cur
+        finally:
+            for _ in range(closes):
+                if cwd_stack:
+                    seg_cwd = cwd_stack.pop()
+    return None
 
 _PROTOCOL = "antigravity"
 _CLAUDE_DECISION_MAP = {
@@ -98,24 +326,61 @@ def reply(decision: str, reason: str = "") -> None:
     sys.exit(0)
 
 
+FULL_WRITE_TOOLS = {"write_file", "write_to_file", "Write"}
+FILE_MOD_TOOLS = FULL_WRITE_TOOLS | {
+    "edit_file",
+    "replace_file_content",
+    "multi_replace_file_content",
+    "Edit",
+    "MultiEdit",
+}
+
+
+def _extract_new_text(args: dict) -> str:
+    """Collect all new/replacement text across single-write, single-edit, and multi-edit tool schemas."""
+    parts: list[str] = []
+    for key in ("Content", "CodeContent", "Replacement", "ReplacementContent", "content", "new_string"):
+        val = args.get(key)
+        if isinstance(val, str) and val:
+            parts.append(val)
+
+    # Claude Code `MultiEdit`: `edits: [{"old_string": ..., "new_string": ...}]`
+    edits = args.get("edits")
+    if isinstance(edits, list):
+        for item in edits:
+            if isinstance(item, dict):
+                val = item.get("new_string")
+                if isinstance(val, str) and val:
+                    parts.append(val)
+
+    # Antigravity `edit_file` batch mode: `Edits: [{"Target": ..., "Replacement": ...}]`
+    agy_edits = args.get("Edits")
+    if isinstance(agy_edits, list):
+        for item in agy_edits:
+            if isinstance(item, dict):
+                val = item.get("Replacement")
+                if isinstance(val, str) and val:
+                    parts.append(val)
+
+    # Legacy Antigravity `multi_replace_file_content`: `ReplacementChunks: [{"ReplacementContent": ...}]`
+    chunks = args.get("ReplacementChunks")
+    if isinstance(chunks, list):
+        for item in chunks:
+            if isinstance(item, dict):
+                val = item.get("ReplacementContent")
+                if isinstance(val, str) and val:
+                    parts.append(val)
+
+    return "\n".join(parts)
+
+
 def check_file_modification(tool_name: str, args: dict) -> None:
     raw_path = args.get("Path") or args.get("TargetFile") or args.get("file_path") or ""
     if not raw_path:
         reply("allow")
 
     norm_path = raw_path.replace("\\", "/")
-    new_text = (
-        args.get("Content")
-        or args.get("Replacement")
-        or args.get("content")
-        or args.get("new_string")
-        or ""
-    )
-
-    if not new_text and isinstance(args.get("edits"), list):
-        new_text = "\n".join(str(e.get("new_string") or "") for e in args["edits"] if isinstance(e, dict))
-    elif not new_text and isinstance(args.get("Edits"), list):
-        new_text = "\n".join(str(e.get("Replacement") or "") for e in args["Edits"] if isinstance(e, dict))
+    new_text = _extract_new_text(args)
 
     # 1. Maestro Static Gate (for `ios-test-author` skill)
     if "/.maestro/" in norm_path or norm_path.startswith(".maestro/"):
@@ -138,7 +403,8 @@ def check_file_modification(tool_name: str, args: dict) -> None:
                     "Use semantic selectors (`id:` or `text:` via `accessibilityIdentifier`) instead.",
                 )
 
-            if tool_name in ("write_file", "Write") and not is_helper and new_text.strip():
+            is_append = bool(args.get("Append") or args.get("append"))
+            if tool_name in FULL_WRITE_TOOLS and not is_append and not is_helper and new_text.strip():
                 if not ASSERTION_RE.search(new_text):
                     reply(
                         "deny",
@@ -150,97 +416,17 @@ def check_file_modification(tool_name: str, args: dict) -> None:
     reply("allow")
 
 
-def _detect_transcript_path(hook_data: dict) -> tuple[str | None, str]:
-    """Locates the active session transcript for Claude Code or Antigravity."""
-    t_path = hook_data.get("transcript_path") or os.environ.get("CLAUDE_TRANSCRIPT_PATH")
-    if t_path and os.path.isfile(t_path):
-        return t_path, "claude"
-
-    if os.environ.get("CLAUDECODE") == "1":
-        proj = os.path.expanduser("~/.claude/projects/" + re.sub(r"[^A-Za-z0-9]", "-", os.getcwd()))
-        for env_key in ("CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID"):
-            sid = os.environ.get(env_key)
-            if sid:
-                cand = os.path.join(proj, f"{sid}.jsonl")
-                if os.path.isfile(cand):
-                    return cand, "claude"
-        files = glob.glob(proj + "/*.jsonl")
-        if files:
-            return max(files, key=os.path.getmtime), "claude"
-
-    conv_id = os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
-    app_dir = os.environ.get("ANTIGRAVITY_APP_DATA_DIR", os.path.expanduser("~/.gemini/antigravity"))
-    if conv_id and app_dir:
-        cand = os.path.join(app_dir, "brain", conv_id, ".system_generated", "logs", "transcript.jsonl")
-        if os.path.isfile(cand):
-            return cand, "antigravity"
-
-    brain_glob = glob.glob(os.path.expanduser("~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl"))
-    if brain_glob:
-        newest = max(brain_glob, key=os.path.getmtime)
-        if (dt.datetime.now().timestamp() - os.path.getmtime(newest)) / 60.0 < 30:
-            return newest, "antigravity"
-
-    proj = os.path.expanduser("~/.claude/projects/" + re.sub(r"[^A-Za-z0-9]", "-", os.getcwd()))
-    files = glob.glob(proj + "/*.jsonl")
-    if files:
-        return max(files, key=os.path.getmtime), "claude"
-
-    return None, "unknown"
-
-
 def _user_requested_headless(hook_data: dict) -> bool | None:
     """Returns True if the user's latest prompt explicitly requested --headless / --no-terminal,
     False if the user prompt did not request it, or None if transcript could not be read."""
     if os.environ.get("SUITE_RUNNER_ALLOW_HEADLESS") == "1":
         return True
-
-    path, fmt = _detect_transcript_path(hook_data)
-    if not path or not os.path.isfile(path):
+    if session_transcript is None:
         return None
-
-    latest_user_text = ""
-    try:
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
-            for line in f:
-                try:
-                    o = json.loads(line)
-                except Exception:
-                    continue
-                if fmt == "antigravity":
-                    if o.get("type") == "USER_INPUT":
-                        raw = o.get("content") or ""
-                        m = re.search(r"<USER_REQUEST>(.*?)</USER_REQUEST>", raw, re.DOTALL)
-                        latest_user_text = m.group(1).strip() if m else raw.strip()
-                else:
-                    if o.get("type") != "user":
-                        continue
-                    msg = o.get("message") or {}
-                    c = msg.get("content")
-                    text = (
-                        c
-                        if isinstance(c, str)
-                        else " ".join(
-                            b.get("text", "") for b in (c or []) if isinstance(b, dict) and b.get("type") == "text"
-                        )
-                    ).strip()
-                    if not text:
-                        continue
-                    if text.startswith("Base directory for this skill"):
-                        m_arg = re.search(r"^ARGUMENTS:\s*(.+)$", text, re.MULTILINE)
-                        if m_arg:
-                            latest_user_text = f"{latest_user_text} {m_arg.group(1)}".strip()
-                        continue
-                    if not o.get("isMeta") and (
-                        "<command-name>" in text or "<command-message>" in text or not text.startswith("<")
-                    ):
-                        latest_user_text = text
-    except Exception:
-        return None
-
-    if not latest_user_text:
-        return None
-    return bool(USER_HEADLESS_INTENT_RE.search(latest_user_text))
+    return session_transcript.user_requested_headless(
+        USER_HEADLESS_INTENT_RE,
+        explicit_path=hook_data.get("transcript_path"),
+    )
 
 
 def _count_booted_simulators() -> int:
@@ -332,7 +518,16 @@ def check_run_command(args: dict, hook_data: dict) -> None:
                 "Requires explicit user confirmation unless requested in prompt.",
             )
 
-    # 2c. Force user confirmation on destructive git / simctl commands
+    # 2c. Block direct `git push` to protected branches (`main`, `master`, `develop`, `release/*`)
+    protected_dst = _detect_protected_branch_push(cmd)
+    if protected_dst:
+        reply(
+            "deny",
+            f"[protected-branch-push-guard] Direct push to protected branch '{protected_dst}' is blocked. "
+            "Push to a scoped feature/bugfix branch (e.g. `git push -u origin bugfix/TICKET-slug`) and open a Pull/Merge Request.",
+        )
+
+    # 2d. Force user confirmation on destructive git / simctl commands
     match = DESTRUCTIVE_CMD_RE.search(cmd)
     if match:
         reply(
@@ -403,7 +598,7 @@ def main() -> None:
     tool_name = tool_call.get("name") or data.get("tool_name") or ""
     args = tool_call.get("args") or data.get("tool_input") or {}
 
-    if tool_name in ("write_file", "edit_file", "Write", "Edit", "MultiEdit"):
+    if tool_name in FILE_MOD_TOOLS:
         check_file_modification(tool_name, args)
     elif tool_name in ("run_command", "Bash"):
         check_run_command(args, data)
