@@ -153,7 +153,7 @@ Run in a **dedicated fresh session** for a single step (`<step-id>`):
 ## References
 
 - `USAGE.md` — Example prompts for each mode in Lean Mode.
-- `assets/PLAN.template.md` — Unified feature & execution plan template.
+- `../ios-plan-feature/assets/PLAN.template.md` — Unified feature & execution plan template (shared with `ios-plan-feature`).
 - `assets/CONTRACT.template.md` — Shared technical contract template.
 - `references/mobile-contracts.md` — Swift MVVM / `@Observable` contract patterns, fake services, mock→real swap.
 - `references/execution-rules.md` — Step size, order, Layer-by-Layer testing, and evidence rules.

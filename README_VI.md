@@ -23,7 +23,7 @@ Yêu cầu AI code cả tính năng trong một phiên chat dễ dẫn đến b�
 * **`/ios-design-state`** mô hình hóa luồng ViewModel/Actor phức tạp thành Mermaid `stateDiagram-v2` + Transition & Guard Table (`IGNORE` chống double-tap, `DROP` bỏ stale callback) và kiểm chuẩn tĩnh với `validate-statechart.py` (0 token) để dev review logic trước khi agent viết code.
 
 ### 2. Bảo vệ chuẩn Xcode/Swift & Chặn lỗi hồi quy (Regression)
-* **`hooks/ios-guard.py` (`<20ms`, 0 token)** chạy trực tiếp trên cả Antigravity và Claude Code trước khi ghi file hoặc chạy lệnh để chặn `xcodebuild` thiếu `-derivedDataPath`, chặn `xcrun simctl ... booted` khi có từ 2 Simulator đang bật, chặn tap tọa độ (`point:`) trong Maestro YAML và chặn gọi `maestro test` trần làm ngập context.
+* **`hooks/ios-guard.py` (`<20ms`, 0 token)** chạy trực tiếp trên cả Antigravity và Claude Code trước khi ghi file hoặc chạy lệnh để chặn `xcodebuild` thiếu `-derivedDataPath`, chặn `xcrun simctl ... booted` khi có từ 2 Simulator đang bật, chặn `git push` thẳng lên nhánh bảo vệ (`main`/`master`/`develop`/`release/*`), chặn tap tọa độ (`point:`) trong Maestro YAML và chặn gọi `maestro test` trần làm ngập context.
 * **`/ios-test-hunter` + `/ios-guard-blast`** tách biệt hoàn toàn bước chẩn đoán và bước sửa code: agent phải chứng minh root cause ở chế độ chỉ đọc (soi lỗi hủy `Task` Swift Concurrency, bẫy `@Published` phát ở `willSet` của Combine, retain cycle, lỗi decode `Codable`) và khóa **Allowlist** các file được sửa trước khi chạm vào production code.
 
 ### 3. Kiểm thử trên iOS Simulator mà không tràn token

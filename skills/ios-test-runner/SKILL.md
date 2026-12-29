@@ -88,9 +88,9 @@ Two parallel agents on one Mac never share a simulator:
 1. Read `references/design-spec.md` and author `<work>/.maestro/<RUN>/design/<screen>.tsv` from the Figma frame tokens pulled in this session.
 2. Navigate the simulator to the target state and run:
    ```bash
-   python3 <skills-root>/ios-test-runner/scripts/device.py check <spec.tsv>
+   python3 <skills-root>/ios-test-runner/scripts/device.py [--device <UDID>] check <spec.tsv>
    ```
-   *(Measures geometry in `pt` with 1 physical-pixel tolerance and samples hex colors.)*
+   *(Measures geometry in `pt` with 1 physical-pixel tolerance and samples hex colors; pass `--device <UDID>` when 2+ Simulators are booted.)*
 3. Inspect images **only** for `✗` rows via `device.py crop <id> <out.png>` (never full-screen screenshots on passing checks).
 
 ---

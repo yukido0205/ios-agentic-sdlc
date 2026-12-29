@@ -160,9 +160,9 @@ Complete syntax, arguments, flags, inputs, outputs, and manual setup paths for a
 
 ### iOS Worktree Initializer (`.agents/scripts/init-worktree.sh`)
 ```bash
-./.agents/scripts/init-worktree.sh PAY-101
-# Or with custom branch and gitignored Pods/ symlink:
-./.agents/scripts/init-worktree.sh PAY-101 -b feature/pay-checkout --link-pods
+./.agents/scripts/init-worktree.sh PAY-101 --type bug --slug checkout-crash
+# Or for a feature task with gitignored Pods/ symlink:
+./.agents/scripts/init-worktree.sh APP-105 --type task --slug voucher-sheet --link-pods
 ```
 *(Pass `--with-root-scripts` to `install.sh` if you also want `./scripts/init-worktree.sh` at the project root.)*
 
@@ -179,6 +179,7 @@ Runs natively in `<20ms` across both **Antigravity** and **Claude Code**:
 - **`[command-safety-guard]`:** Blocks raw `maestro test` CLI floods, blocks unrequested `--headless` flags, and prompts confirmation on destructive Git / `simctl` commands (`git reset --hard`, `git push --force`, `xcrun simctl erase`, `xcrun simctl uninstall`).
 - **`[multi-simulator-guard]`:** Blocks un-isolated `xcrun simctl (install|launch|terminate|uninstall) booted` commands when $\ge 2$ iOS Simulators are booted.
 - **`[worktree-build-guard]`:** Blocks raw `xcodebuild` inside `.worktrees/` (enforces `xcode-build.py` OS-flock build semaphore).
+- **`[protected-branch-push-guard]`:** Blocks direct `git push` to protected branches (`main`, `master`, `develop`, `release/*`).
 
 ---
 
