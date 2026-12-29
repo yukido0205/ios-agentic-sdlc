@@ -700,6 +700,12 @@ def main():
 
         divider = "═" * 70
         wait_for_child = not args.no_wait
+        startup_grace = float(os.environ.get("SUITE_RUNNER_STARTUP_GRACE", "20"))
+        if enable_lock:
+            sim_lease.mark_handoff(
+                device_id,
+                grace_s=max(sim_lease.HANDOFF_GRACE_SECONDS, startup_grace + 10.0),
+            )
         launched, rc, result_text, child_started = terminal_launch.launch_and_wait(
             child_cmd, os.getcwd(),
             banner=f"{divider}\n🔄 [{dt.datetime.now().strftime('%H:%M:%S')}] E2E RUN ({device_id}): {args.target}\n{divider}",
@@ -719,7 +725,7 @@ def main():
             wait=wait_for_child,
             prefer_new=args.new_terminal,
             timeout_s=float(os.environ.get("SUITE_RUNNER_WAIT_TIMEOUT", "3600")),
-            startup_grace_s=float(os.environ.get("SUITE_RUNNER_STARTUP_GRACE", "20")),
+            startup_grace_s=startup_grace,
         )
         if launched:
             lock_handed_off = True
@@ -733,9 +739,15 @@ def main():
                 print("\n" + result_text, flush=True)
             return rc
 
-    # In-process or Terminal-child run: (re)write the lease under this PID and release it on exit.
+    # In-process or Terminal-child run: atomically take over / refresh the lease under this PID and release on exit.
     if enable_lock:
-        sim_lease.acquire(device_id, str(args.target))
+        takeover_owners = {os.getpid()}
+        if inherited_pid:
+            takeover_owners.add(int(inherited_pid))
+        if not sim_lease.acquire(device_id, str(args.target), owned_pids=takeover_owners):
+            holder = sim_lease.lock_info(device_id)
+            holder_pid = (holder or {}).get("pid", "?")
+            sys.exit(f"BLOCKED: Lost simulator lease on '{device_id}' during startup (now held by PID {holder_pid}).")
         sim_lease.register_cleanup(device_id)
 
     # Output directory setup

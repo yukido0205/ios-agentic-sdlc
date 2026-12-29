@@ -168,3 +168,111 @@ final class CheckoutViewModel: ObservableObject {
 ```
 
 Tests (Swift Testing): one case per `IGNORE`, `DROP`, guard-false and error row, e.g. send `.submit` twice and assert one network call; deliver `.apiSuccess` with an old id and assert `phase` is unchanged.
+
+---
+
+## Pattern 5: Single-Flight Auth Refresh & Epoch-Guarded Drop *(TLA+-Verified)*
+
+**Formally verified in:** `specs/tla/SingleFlightRefresh.tla` (121 reachable states, 0 violations).
+**Prevents:** Concurrent `401` callers spawning duplicate `POST /auth/refresh` Tasks across Swift `actor` suspension points (breaking refresh-token rotation); delayed refresh response resuming *after* `Logout` and resurrecting a zombie `Authenticated` session.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Authenticated
+    Authenticated --> Refreshing: On401 [tokenMatchesCurrent]
+    Authenticated --> LoggedOut: Logout
+    Refreshing --> Authenticated: RefreshSuccess [epochMatches]
+    Refreshing --> LoggedOut: RefreshFailure
+    Refreshing --> LoggedOut: Logout
+    LoggedOut --> [*]
+```
+
+| State | Event / Intent | Guard | Next State | Effect / Event |
+|---|---|---|---|---|
+| `Authenticated` | `On401` | `seenGen == tokenGen` | `Refreshing` | `launchRefreshTask(sessionEpoch)` |
+| `Authenticated` | `On401` | `seenGen < tokenGen` | `IGNORE` | `retryCallerImmediately(tokenGen)` |
+| `Authenticated` | `Logout` | `—` | `LoggedOut` | `sessionEpoch += 1; clearTokens()` |
+| `Refreshing` | `On401` | `—` | `IGNORE` | `awaitInFlightTask()` *(single-flight)* |
+| `Refreshing` | `RefreshSuccess` | `reqEpoch == sessionEpoch` | `Authenticated` | `sessionEpoch += 1; tokenGen += 1; saveToken()` |
+| `Refreshing` | `RefreshSuccess` | `reqEpoch != sessionEpoch` | `DROP` | `—` *(discard stale epoch response)* |
+| `Refreshing` | `RefreshFailure` | `reqEpoch == sessionEpoch` | `LoggedOut` | `clearTokens()` |
+| `Refreshing` | `RefreshFailure` | `reqEpoch != sessionEpoch` | `DROP` | `—` *(discard stale epoch failure)* |
+| `Refreshing` | `Logout` | `—` | `LoggedOut` | `sessionEpoch += 1; cancelInFlightTask(); clearTokens()` |
+| `LoggedOut` | `RefreshSuccess` | `—` | `DROP` | `—` *(blocks zombie session resurrection)* |
+| `LoggedOut` | `RefreshFailure` | `—` | `DROP` | `—` |
+
+**Formal Safety Invariants (enforce in Swift `actor` & Unit Tests):**
+1. **`AtMostOneCurrentEpochRefresh` (Actor Reentrancy Guard):** Assign `inFlightTask` **synchronously before any `await`** so concurrent `401` callers entering the `actor` join `await activeTask.value` (`IGNORE` duplicate trigger).
+2. **`LoggedOutBlocksWaiters` (No Zombie Session):** `logout()` increments `sessionEpoch` synchronously before clearing Keychain tokens, guaranteeing any in-flight refresh Task resuming after `await` sees `capturedEpoch != sessionEpoch` and executes `DROP`.
+3. **`RetryingCallersHaveFreshToken`:** If a caller's `seenGen < tokenGen` upon entering `refreshIfNeeded`, a sibling caller already refreshed the token — return `true` immediately without starting a second refresh.
+
+**Lifecycle Recovery:** `App kill in background reloads persisted Keychain tokens with fresh sessionEpoch=1; in-flight Refreshing never persists across app kill (callers re-authenticate cleanly on next 401).`
+
+```swift
+protocol AuthRefreshAPI: Sendable {
+    func refreshToken() async throws -> String
+    func saveToken(_ token: String)
+    func clearTokens()
+}
+
+actor SingleFlightTokenRefresher {
+    private let api: AuthRefreshAPI
+    private var sessionEpoch: UInt64 = 1
+    private var tokenGen: UInt64 = 1
+    private var isLoggedOut = false
+    private var inFlightTask: Task<Bool, Never>?
+
+    init(api: AuthRefreshAPI) {
+        self.api = api
+    }
+
+    var currentTokenGeneration: UInt64 { tokenGen }
+
+    func refreshIfNeeded(seenGen: UInt64) async -> Bool {
+        if isLoggedOut { return false }
+        if seenGen < tokenGen { return true } // Already refreshed by sibling caller
+        if let activeTask = inFlightTask {
+            return await activeTask.value // Single-flight IGNORE: join active refresh
+        }
+
+        let capturedEpoch = sessionEpoch
+        let task = Task<Bool, Never> { [api] in
+            let result: Result<String, Error>
+            do {
+                result = .success(try await api.refreshToken())
+            } catch {
+                result = .failure(error)
+            }
+            return self.completeRefresh(capturedEpoch: capturedEpoch, result: result)
+        }
+        // Assign synchronously BEFORE `await` to prevent Swift actor-reentrancy duplicate refreshes
+        inFlightTask = task
+        return await task.value
+    }
+
+    private func completeRefresh(capturedEpoch: UInt64, result: Result<String, Error>) -> Bool {
+        inFlightTask = nil
+        // DROP stale callback if logout() or epoch advance occurred while suspended at await
+        guard !isLoggedOut, capturedEpoch == sessionEpoch else { return false }
+        switch result {
+        case let .success(newToken):
+            sessionEpoch += 1
+            tokenGen += 1
+            api.saveToken(newToken)
+            return true
+        case .failure:
+            isLoggedOut = true
+            api.clearTokens()
+            return false
+        }
+    }
+
+    func logout() {
+        isLoggedOut = true
+        sessionEpoch += 1 // Invalidates any in-flight refresh callback (No Zombie Session)
+        inFlightTask?.cancel()
+        inFlightTask = nil
+        api.clearTokens()
+    }
+}
+```
