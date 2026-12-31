@@ -18,6 +18,7 @@ Create on first run; read first on every resume:
 ```markdown
 # <TICKET> flow bug
 Phase: 1|2|3|4|5   Gate passed: 0|1|2|3   Track: fast|full   Branch: <name>   Base: <branch>
+reviewed_head_sha: <HEAD-SHA-from-final-ios-code-reviewer>
 ## Root cause       ← phase 1, ≤6 bullets
 ## Decision         ← gate 1, the user's words + any PM ruling id
 ## Fix-shape checks ← phase 1 step 6 (b–e): the checks that fired and their tables
@@ -124,6 +125,10 @@ Show: repro result, root cause (≤ 6 bullets), track & why, **Blast Radius (All
       - **No Leading Prompts:** Do **NOT** add a subjective checklist such as *"Specifically check: X, Y, Z"* to the reviewer prompt — let the reviewer discover blind spots independently.
    c. **Claim check:** Every comment and commit claim cites a line read in this session.
 3. Evaluate each finding (*who needs this / what breaks without it?* vs *risk of changing?*), fix kept findings (all 🔴 Blockers and genuine QC failures), re-run Phase 2 steps 5–6, and append one line to **Loop log**.
+4. **Post-Review SHA Lock & Mechanical Proof (`prove.py` when `agentic-sdlc-core` is installed):**
+   - Record `reviewed_head_sha: <git rev-parse HEAD>` in `<work>/plans/<TICKET>/flow-bug.md` immediately after the clean `ios-code-reviewer` pass. Any subsequent 1-line edit invalidates the SHA and requires re-running `ios-code-reviewer`.
+   - When `agentic-sdlc-core` is present, run `python3 <core>/scripts/prove.py <TICKET> --stack ios` to mechanically verify `Root cause`, `Baseline`, `Negative control`, `Allowlist` scope, 3-Tier Maturity (`LEVEL_1_CODE_WRITTEN` / `LEVEL_2_AUTOMATED_TESTS_PASSED` / `LEVEL_3_PHYSICAL_DEVICE_VERIFIED`), `voice` simulation metrics tables, and `.xcresult`/`.ips`/PII hygiene before shipping.
+   - *(Overnight Low-Risk Fast-Track)*: During `after-hours` runs on low-risk pure-logic bugs (`Track: fast`), passing unit tests + negative control satisfies automated verification without forcing full simulator E2E, provided physical-device status is explicitly disclosed.
 
 ### 🚦 Gate 2 — Approvals
 

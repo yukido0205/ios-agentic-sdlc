@@ -20,6 +20,16 @@ import sys
 import time
 from pathlib import Path
 
+try:
+    from sdlc_core_bridge import load_core_machine_gate, optional_machine_gate
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        from sdlc_core_bridge import load_core_machine_gate, optional_machine_gate
+    except ImportError:
+        load_core_machine_gate = None  # type: ignore[assignment]
+        optional_machine_gate = None  # type: ignore[assignment]
+
 LOCK_DIR = Path("/tmp/ios_xcode_locks")
 DEFAULT_DERIVED_DATA = "/tmp/ios-sdlc-derived-data"
 EX_TEMPFAIL = 75
@@ -257,6 +267,17 @@ def main() -> int:
         signal.signal(sig, _forward_sig)
 
     try:
+        if optional_machine_gate is not None and load_core_machine_gate is not None:
+            mg_mod = load_core_machine_gate()
+            try:
+                with optional_machine_gate("ios", label=f"xcode:{ticket}", wait_timeout_seconds=ns.wait_timeout):
+                    child = subprocess.Popen(["xcodebuild", *final_args])
+                    return child.wait()
+            except Exception as exc:
+                if mg_mod is not None and isinstance(exc, mg_mod.MachineGateBusyError):
+                    print(str(exc), file=sys.stderr)
+                    return EX_TEMPFAIL
+                raise
         child = subprocess.Popen(["xcodebuild", *final_args])
         return child.wait()
     finally:
