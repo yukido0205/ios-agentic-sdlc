@@ -37,6 +37,7 @@ Check the following before approving readiness to ship (any item not run must be
 - [ ] **Layer-by-Layer Unit Tests:** Relevant unit tests pass across every touched logic-bearing layer (including async race tests holding one continuation/publisher back when concurrent writers exist, plus any `Unit-Test-Delegated` QC gaps).
 - [ ] **Simulator / Maestro E2E:** `AC-01` (repro) and regression flows pass via `suite-runner.py`, or explicitly documented if skipped.
 - [ ] **Negative Control (Bug fixes & safety guards):** The test or flow fails on unfixed code and passes with the fix.
+- [ ] **Mechanical Proof & Hygiene (`prove.py` when `agentic-sdlc-core` is active):** `reviewed_head_sha` matches `git rev-parse HEAD` (zero post-review edits), 3-Tier Maturity level is stated accurately (never claim "Done" before `LEVEL_3_PHYSICAL_DEVICE_VERIFIED`), `voice` changes include a Before/After metrics table using *"simulation runs"* terminology, and attachments NEVER upload `.xcresult`, `.ips`, or PII/emails/tokens.
 - [ ] **Accessibility & Visual Check (UI changes):** Interactive controls expose semantic `.accessibilityIdentifier(...)` tags; rendered UI verified against Figma specs (`device.py check` in `pt` where applicable).
 
 ---

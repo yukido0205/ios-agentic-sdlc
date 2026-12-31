@@ -1,9 +1,15 @@
 #!/usr/bin/env bash
 # install.sh — 1-click installer for ios-agentic-sdlc (Antigravity, Gemini CLI, Claude Code)
 #
+# Loose-Coupled Coexistence Guarantees (symmetric 1-1 with android-agentic-sdlc & agentic-sdlc-core):
+#   - Registers hooks/plugins.d/ios.json + single-process hooks/sdlc-pre-tool-dispatch.py (<20ms)
+#   - Keeps hooks.json as a physical JSON file (never overwrites Android or Core hook registrations)
+#   - Namespaces scripts under scripts/ios/* with non-destructive auto-detect shims at scripts/*
+#   - Supports --stealth, --uninstall, and --with-core
+#
 # Usage:
-#   ./install.sh --project /path/to/ios-app [--target agy|claude|all] [--copy] [--with-root-scripts] [--stealth]
-#   ./install.sh --global [--target agy|claude|all] [--copy]
+#   ./install.sh --project /path/to/ios-app [--target agy|claude|all] [--copy] [--with-root-scripts] [--stealth] [--with-core]
+#   ./install.sh --global [--target agy|claude|all] [--copy] [--with-core]
 #   ./install.sh --project /path/to/ios-app --uninstall
 #   ./install.sh --global --uninstall
 
@@ -16,6 +22,7 @@ SCOPE=""
 PROJECT_DIR=""
 WITH_ROOT_SCRIPTS="false"
 STEALTH="false"
+WITH_CORE="false"
 ACTION="install"
 
 GLOBAL_IGNORE_BEGIN="# >>> ios-agentic-sdlc >>>"
@@ -30,8 +37,8 @@ GLOBAL_IGNORE_PATTERNS=(
 usage() {
   cat <<EOF
 Usage:
-  ./install.sh --project <path-to-ios-repo> [--target agy|claude|all] [--copy] [--with-root-scripts] [--stealth]
-  ./install.sh --global [--target agy|claude|all] [--copy]
+  ./install.sh --project <path-to-ios-repo> [--target agy|claude|all] [--copy] [--with-root-scripts] [--stealth] [--with-core]
+  ./install.sh --global [--target agy|claude|all] [--copy] [--with-core]
   ./install.sh (--project <dir> | --global) --uninstall
 
 Options:
@@ -41,7 +48,8 @@ Options:
   --copy                Copy files instead of creating symlinks (default: symlink so 'git pull' auto-updates)
   --with-root-scripts   Also symlink/copy helper scripts into <project>/scripts/ (opt-in to keep git status clean)
   --stealth             Store generated plans/ & .maestro/ outside the project under <kit>/work/<repo>/ and update ~/.gitignore_global
-  --uninstall           Remove ios-agentic-sdlc files and hook registrations from the selected scope
+  --with-core           Also run sibling ../agentic-sdlc-core/install.sh if present
+  --uninstall           Remove ios-agentic-sdlc files and hook registrations while preserving Android/Core plugins
   -h, --help            Show this help message
 EOF
   exit 1
@@ -72,6 +80,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --stealth)
       STEALTH="true"
+      shift
+      ;;
+    --with-core)
+      WITH_CORE="true"
       shift
       ;;
     --uninstall)
@@ -107,12 +119,166 @@ link_or_copy() {
   fi
 }
 
+ensure_physical_dispatcher() {
+  local base_dir="$1"
+  mkdir -p "$base_dir/hooks/plugins.d"
+  cp "$REPO_DIR/hooks/sdlc-pre-tool-dispatch.py" "$base_dir/hooks/sdlc-pre-tool-dispatch.py"
+  chmod +x "$base_dir/hooks/sdlc-pre-tool-dispatch.py"
+}
+
+update_agy_hooks_json() {
+  local base_dir="$1"
+  local hooks_file="$base_dir/hooks.json"
+  if [[ -L "$hooks_file" ]]; then
+    local tmp_content=""
+    if [[ -f "$hooks_file" ]]; then
+      tmp_content="$(cat "$hooks_file")"
+    fi
+    rm -f "$hooks_file"
+    if [[ -n "$tmp_content" ]]; then
+      printf '%s\n' "$tmp_content" > "$hooks_file"
+    fi
+  fi
+
+  python3 - "$hooks_file" "$base_dir/hooks/plugins.d" <<'PY'
+import json, pathlib, sys
+
+hooks_path = pathlib.Path(sys.argv[1])
+plugins_d = pathlib.Path(sys.argv[2])
+active_plugins = sorted(plugins_d.glob("*.json")) if plugins_d.is_dir() else []
+
+data = {}
+if hooks_path.is_file():
+    try:
+        loaded = json.loads(hooks_path.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            data = loaded
+    except Exception:
+        data = {}
+
+for legacy_key in ("mobile-skills-guard", "ios-sdlc-guard", "agentic-sdlc-guard"):
+    data.pop(legacy_key, None)
+
+if active_plugins:
+    cmd = (
+        "python3 -c 'import os,runpy; "
+        "p=next((x for x in [\"./hooks/sdlc-pre-tool-dispatch.py\",\".agents/hooks/sdlc-pre-tool-dispatch.py\","
+        "\".claude/hooks/sdlc-pre-tool-dispatch.py\",os.path.expanduser(\"~/.gemini/config/hooks/sdlc-pre-tool-dispatch.py\"),"
+        "os.path.expanduser(\"~/.claude/hooks/sdlc-pre-tool-dispatch.py\")] if os.path.exists(x)), None); "
+        "p and runpy.run_path(p, run_name=\"__main__\")'"
+    )
+    data["agentic-sdlc-guard"] = {
+        "enabled": True,
+        "PreToolUse": [
+            {
+                "matcher": "write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content|run_command|Write|Edit|MultiEdit|Bash",
+                "hooks": [{"type": "command", "command": cmd, "timeout": 5}],
+            }
+        ],
+    }
+
+if data:
+    hooks_path.parent.mkdir(parents=True, exist_ok=True)
+    hooks_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+elif hooks_path.exists():
+    hooks_path.unlink()
+PY
+}
+
+manage_claude_pretool_hook() {
+  local settings_file="$1"
+  local plugins_d_dir="$2"
+  python3 - "$settings_file" "$plugins_d_dir" <<'PY'
+import json, pathlib, sys
+
+settings_path = pathlib.Path(sys.argv[1])
+plugins_d = pathlib.Path(sys.argv[2])
+active_plugins = sorted(plugins_d.glob("*.json")) if plugins_d.is_dir() else []
+
+if not settings_path.is_file() and not active_plugins:
+    sys.exit(0)
+
+data = {}
+if settings_path.is_file():
+    try:
+        loaded = json.loads(settings_path.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            data = loaded
+    except Exception:
+        sys.exit(0)
+
+hooks = data.get("hooks")
+if isinstance(hooks, dict) and isinstance(hooks.get("PreToolUse"), list):
+    hooks["PreToolUse"] = [
+        e for e in hooks["PreToolUse"]
+        if not (
+            isinstance(e, dict)
+            and any(
+                any(tok in str(h.get("command", "")) for tok in ("pre-tool-guard.py", "ios-guard.py", "sdlc-pre-tool-dispatch.py"))
+                for h in (e.get("hooks") or [])
+                if isinstance(h, dict)
+            )
+        )
+    ]
+
+if active_plugins:
+    hooks = data.setdefault("hooks", {})
+    pre = hooks.setdefault("PreToolUse", [])
+    cmd = (
+        "python3 -c 'import os,runpy; "
+        "p=next((x for x in [\".claude/hooks/sdlc-pre-tool-dispatch.py\","
+        "os.path.expanduser(\"~/.claude/hooks/sdlc-pre-tool-dispatch.py\")] "
+        "if os.path.exists(x)), None); "
+        "p and runpy.run_path(p, run_name=\"__main__\")'"
+    )
+    pre.append(
+        {
+            "matcher": "Write|Edit|MultiEdit|Bash",
+            "hooks": [{"type": "command", "command": cmd, "timeout": 5}],
+        }
+    )
+else:
+    if isinstance(hooks, dict):
+        if not hooks.get("PreToolUse"):
+            hooks.pop("PreToolUse", None)
+        if not hooks:
+            data.pop("hooks", None)
+
+if data:
+    settings_path.parent.mkdir(parents=True, exist_ok=True)
+    settings_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+elif settings_path.is_file():
+    settings_path.write_text("{}\n", encoding="utf-8")
+PY
+}
+
+install_shims() {
+  local scripts_dir="$1"
+  mkdir -p "$scripts_dir"
+  cp "$REPO_DIR/scripts/sdlc-stack-shim.py" "$scripts_dir/sdlc-stack-shim.py"
+  chmod +x "$scripts_dir/sdlc-stack-shim.py"
+  for shared_entry in init-worktree.sh init_worktree.py watch-daemon.py watch-jira.py watch-mr.py; do
+    rm -rf "$scripts_dir/$shared_entry"
+    ln -s "sdlc-stack-shim.py" "$scripts_dir/$shared_entry"
+  done
+}
+
+cleanup_shims_if_empty() {
+  local scripts_dir="$1"
+  [[ -d "$scripts_dir" ]] || return 0
+  if [[ ! -d "$scripts_dir/core" && ! -d "$scripts_dir/android" && ! -d "$scripts_dir/ios" ]]; then
+    for entry in sdlc-stack-shim.py sdlc-daemon.py prove.py machine-gate.py watch-daemon.py watch-jira.py watch-mr.py init_worktree.py init-worktree.sh; do
+      rm -f "$scripts_dir/$entry"
+    done
+  fi
+}
+
 install_into_dir() {
   local base_dir="$1"
   local include_hooks_json="$2"
   local platform="$3"
 
-  mkdir -p "$base_dir/skills" "$base_dir/agents" "$base_dir/rules" "$base_dir/hooks" "$base_dir/scripts"
+  mkdir -p "$base_dir/skills" "$base_dir/agents" "$base_dir/rules" "$base_dir/hooks/plugins.d" "$base_dir/scripts/ios"
 
   for skill_path in "$REPO_DIR"/skills/ios-*; do
     [[ -d "$skill_path" ]] || continue
@@ -140,146 +306,65 @@ install_into_dir() {
 
   link_or_copy "$REPO_DIR/hooks/ios-guard.py" "$base_dir/hooks/ios-guard.py"
 
-  for script_name in init-worktree.sh init_worktree.py xcode-build.py maestro-mcp-wrapper.py watch-daemon.py watch-jira.py watch-mr.py watchers; do
+  for script_name in init-worktree.sh init_worktree.py xcode-build.py maestro-mcp-wrapper.py ios_plugin_guards.py sdlc_core_bridge.py watch-daemon.py watch-jira.py watch-mr.py watchers; do
     if [[ -e "$REPO_DIR/scripts/$script_name" ]]; then
-      link_or_copy "$REPO_DIR/scripts/$script_name" "$base_dir/scripts/$script_name"
+      link_or_copy "$REPO_DIR/scripts/$script_name" "$base_dir/scripts/ios/$script_name"
     fi
   done
 
-  if [[ "$include_hooks_json" == "true" && -f "$REPO_DIR/hooks/hooks.json" ]]; then
-    if [[ -f "$base_dir/hooks.json" && ! -L "$base_dir/hooks.json" ]]; then
-      python3 - "register" "$base_dir/hooks.json" "$REPO_DIR/hooks/hooks.json" <<'PY'
-import json, sys
-mode, dst_path, src_path = sys.argv[1], sys.argv[2], sys.argv[3]
-dst = json.load(open(dst_path, encoding="utf-8"))
-src = json.load(open(src_path, encoding="utf-8"))
-dst.update(src)
-with open(dst_path, "w", encoding="utf-8") as f:
-    json.dump(dst, f, indent=2)
-    f.write("\n")
-PY
-    else
-      link_or_copy "$REPO_DIR/hooks/hooks.json" "$base_dir/hooks.json"
-    fi
+  link_or_copy "$REPO_DIR/scripts/xcode-build.py" "$base_dir/scripts/xcode-build.py"
+  if [[ ! -e "$base_dir/scripts/maestro-mcp-wrapper.py" ]]; then
+    link_or_copy "$REPO_DIR/scripts/maestro-mcp-wrapper.py" "$base_dir/scripts/maestro-mcp-wrapper.py"
+  fi
+  if [[ ! -d "$base_dir/scripts/android" ]]; then
+    link_or_copy "$REPO_DIR/scripts/watchers" "$base_dir/scripts/watchers"
+  fi
+  install_shims "$base_dir/scripts"
+
+  ensure_physical_dispatcher "$base_dir"
+  cat > "$base_dir/hooks/plugins.d/ios.json" <<EOF
+{
+  "plugin_api_version": 1,
+  "kit_id": "ios",
+  "repo_root": "$REPO_DIR",
+  "manifest_path": "$REPO_DIR/stack-plugin.json",
+  "guard_module": "scripts/ios_plugin_guards.py"
+}
+EOF
+
+  if [[ "$include_hooks_json" == "true" ]]; then
+    update_agy_hooks_json "$base_dir"
   fi
 }
 
 uninstall_from_dir() {
   local base_dir="$1"
+  local include_hooks_json="$2"
   [[ -d "$base_dir" ]] || return 0
 
-  rm -rf "$base_dir"/skills/ios-* "$base_dir"/agents/ios-*.md "$base_dir"/rules/ios-*.md "$base_dir/hooks/ios-guard.py"
-  for script_name in init-worktree.sh init_worktree.py xcode-build.py maestro-mcp-wrapper.py watch-daemon.py watch-jira.py watch-mr.py watchers; do
-    if [[ -L "$base_dir/scripts/$script_name" && "$(readlink "$base_dir/scripts/$script_name")" == "$REPO_DIR/"* ]]; then
-      rm -f "$base_dir/scripts/$script_name"
-    fi
-  done
-
-  if [[ -L "$base_dir/hooks.json" && "$(readlink "$base_dir/hooks.json")" == "$REPO_DIR/"* ]]; then
-    rm -f "$base_dir/hooks.json"
-  elif [[ -f "$base_dir/hooks.json" ]]; then
-    python3 - "$base_dir/hooks.json" <<'PY'
-import json, os, sys
-p = sys.argv[1]
-try:
-    data = json.load(open(p, encoding="utf-8"))
-except Exception:
-    sys.exit(0)
-if isinstance(data, dict):
-    data.pop("ios-sdlc-guard", None)
-    data.pop("ios-guard", None)
-    if data:
-        with open(p, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-            f.write("\n")
-    else:
-        os.remove(p)
-PY
+  rm -rf "$base_dir"/skills/ios-* "$base_dir"/agents/ios-*.md "$base_dir"/rules/ios-*.md "$base_dir/hooks/ios-guard.py" "$base_dir/hooks/plugins.d/ios.json"
+  rm -rf "$base_dir/scripts/ios" "$base_dir/scripts/xcode-build.py"
+  if [[ -L "$base_dir/scripts/maestro-mcp-wrapper.py" && "$(readlink "$base_dir/scripts/maestro-mcp-wrapper.py")" == "$REPO_DIR/"* ]]; then
+    rm -f "$base_dir/scripts/maestro-mcp-wrapper.py"
   fi
-}
+  if [[ -L "$base_dir/scripts/watchers" && "$(readlink "$base_dir/scripts/watchers")" == "$REPO_DIR/"* ]]; then
+    rm -f "$base_dir/scripts/watchers"
+    if [[ -e "$base_dir/scripts/android/watchers" ]]; then
+      ln -s "android/watchers" "$base_dir/scripts/watchers"
+    fi
+  elif [[ ! -d "$base_dir/scripts/android" ]]; then
+    rm -rf "$base_dir/scripts/watchers"
+  fi
 
-manage_claude_pretool_hook() {
-  local mode="$1"
-  local settings_file="$2"
-  python3 - "$mode" "$settings_file" <<'PY'
-import json
-import os
-import sys
+  cleanup_shims_if_empty "$base_dir/scripts"
 
-mode, settings_path = sys.argv[1], sys.argv[2]
-hook_cmd = (
-    'python3 -c \'import os,runpy; '
-    'p=next((x for x in [".claude/hooks/ios-guard.py",'
-    'os.path.expanduser("~/.claude/hooks/ios-guard.py")] '
-    'if os.path.exists(x)), None); '
-    'p and runpy.run_path(p, run_name="__main__")\''
-)
-hook_entry = {
-    "matcher": "Write|Edit|MultiEdit|Bash",
-    "hooks": [
-        {
-            "type": "command",
-            "command": hook_cmd,
-            "timeout": 5,
-        }
-    ],
-}
-
-if not os.path.exists(settings_path) and mode == "unregister":
-    sys.exit(0)
-
-data = {}
-if os.path.exists(settings_path):
-    try:
-        with open(settings_path, "r", encoding="utf-8") as f:
-            loaded = json.load(f)
-        if not isinstance(loaded, dict):
-            print(f"⚠️  Skipped PreToolUse hook update: {settings_path} is not a JSON object.")
-            sys.exit(0)
-        data = loaded
-    except Exception as exc:
-        print(f"⚠️  Skipped PreToolUse hook update: could not parse {settings_path} ({exc}).")
-        sys.exit(0)
-
-hooks = data.get("hooks")
-if mode == "unregister":
-    if isinstance(hooks, dict) and isinstance(hooks.get("PreToolUse"), list):
-        hooks["PreToolUse"] = [
-            e for e in hooks["PreToolUse"]
-            if not (isinstance(e, dict) and any("ios-guard.py" in str(h.get("command", "")) for h in (e.get("hooks") or [])))
-        ]
-        if not hooks["PreToolUse"]:
-            hooks.pop("PreToolUse", None)
-        if not hooks:
-            data.pop("hooks", None)
-        with open(settings_path, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-            f.write("\n")
-        print(f"🗑  Removed Claude Code PreToolUse hook -> {settings_path}")
-    sys.exit(0)
-
-hooks = data.setdefault("hooks", {})
-if not isinstance(hooks, dict):
-    print(f"⚠️  Skipped PreToolUse hook registration: 'hooks' in {settings_path} is not a JSON object.")
-    sys.exit(0)
-
-pre_tool = hooks.setdefault("PreToolUse", [])
-if not isinstance(pre_tool, list):
-    print(f"⚠️  Skipped PreToolUse hook registration: 'hooks.PreToolUse' in {settings_path} is not a list.")
-    sys.exit(0)
-
-pre_tool[:] = [
-    e for e in pre_tool
-    if not (isinstance(e, dict) and any("ios-guard.py" in str(h.get("command", "")) for h in (e.get("hooks") or [])))
-]
-pre_tool.append(hook_entry)
-
-os.makedirs(os.path.dirname(settings_path), exist_ok=True)
-with open(settings_path, "w", encoding="utf-8") as f:
-    json.dump(data, f, indent=2)
-    f.write("\n")
-print(f"✅ Registered Claude Code PreToolUse hook -> {settings_path}")
-PY
+  if [[ "$include_hooks_json" == "true" ]]; then
+    update_agy_hooks_json "$base_dir"
+  fi
+  if [[ -d "$base_dir/hooks/plugins.d" ]] && [[ -z "$(ls -A "$base_dir/hooks/plugins.d" 2>/dev/null)" ]]; then
+    rm -f "$base_dir/hooks/sdlc-pre-tool-dispatch.py"
+    rmdir "$base_dir/hooks/plugins.d" 2>/dev/null || true
+  fi
 }
 
 global_ignore_file() {
@@ -352,9 +437,9 @@ if [[ "$SCOPE" == "project" ]]; then
   PROJECT_DIR="$(cd "$PROJECT_DIR" && pwd)"
 
   if [[ "$ACTION" == "uninstall" ]]; then
-    uninstall_from_dir "$PROJECT_DIR/.agents"
-    uninstall_from_dir "$PROJECT_DIR/.claude"
-    manage_claude_pretool_hook "unregister" "$PROJECT_DIR/.claude/settings.local.json"
+    uninstall_from_dir "$PROJECT_DIR/.agents" "true"
+    uninstall_from_dir "$PROJECT_DIR/.claude" "false"
+    manage_claude_pretool_hook "$PROJECT_DIR/.claude/settings.local.json" "$PROJECT_DIR/.claude/hooks/plugins.d"
     if [[ "$STEALTH" == "true" ]]; then
       remove_global_ignore_block "$(git config --global core.excludesfile 2>/dev/null || echo "$HOME/.gitignore_global")"
     fi
@@ -370,12 +455,12 @@ if [[ "$SCOPE" == "project" ]]; then
   if [[ "$TARGET" == "claude" || "$TARGET" == "all" ]]; then
     install_into_dir "$PROJECT_DIR/.claude" "false" "claude"
     echo "✅ Installed for Claude Code              -> $PROJECT_DIR/.claude/ ($MODE)"
-    manage_claude_pretool_hook "register" "$PROJECT_DIR/.claude/settings.local.json"
+    manage_claude_pretool_hook "$PROJECT_DIR/.claude/settings.local.json" "$PROJECT_DIR/.claude/hooks/plugins.d"
   fi
 
   if [[ "$WITH_ROOT_SCRIPTS" == "true" ]]; then
     mkdir -p "$PROJECT_DIR/scripts"
-    for script_name in init-worktree.sh init_worktree.py xcode-build.py maestro-mcp-wrapper.py watch-daemon.py watch-jira.py watch-mr.py watchers; do
+    for script_name in init-worktree.sh init_worktree.py xcode-build.py maestro-mcp-wrapper.py sdlc_core_bridge.py watch-daemon.py watch-jira.py watch-mr.py watchers; do
       if [[ -e "$REPO_DIR/scripts/$script_name" ]]; then
         link_or_copy "$REPO_DIR/scripts/$script_name" "$PROJECT_DIR/scripts/$script_name"
       fi
@@ -386,11 +471,15 @@ if [[ "$SCOPE" == "project" ]]; then
   if [[ "$STEALTH" == "true" ]]; then
     setup_stealth_workdir
   fi
+
+  if [[ "$WITH_CORE" == "true" && -x "$REPO_DIR/../agentic-sdlc-core/install.sh" ]]; then
+    "$REPO_DIR/../agentic-sdlc-core/install.sh" --project "$PROJECT_DIR" --target "$TARGET" $([[ "$MODE" == "copy" ]] && echo "--copy" || true)
+  fi
 elif [[ "$SCOPE" == "global" ]]; then
   if [[ "$ACTION" == "uninstall" ]]; then
-    uninstall_from_dir "$HOME/.gemini/config"
-    uninstall_from_dir "$HOME/.claude"
-    manage_claude_pretool_hook "unregister" "$HOME/.claude/settings.json"
+    uninstall_from_dir "$HOME/.gemini/config" "true"
+    uninstall_from_dir "$HOME/.claude" "false"
+    manage_claude_pretool_hook "$HOME/.claude/settings.json" "$HOME/.claude/hooks/plugins.d"
     echo "✅ Uninstalled ios-agentic-sdlc globally"
     exit 0
   fi
@@ -403,7 +492,11 @@ elif [[ "$SCOPE" == "global" ]]; then
   if [[ "$TARGET" == "claude" || "$TARGET" == "all" ]]; then
     install_into_dir "$HOME/.claude" "false" "claude"
     echo "✅ Installed globally for Claude Code              -> $HOME/.claude/ ($MODE)"
-    manage_claude_pretool_hook "register" "$HOME/.claude/settings.json"
+    manage_claude_pretool_hook "$HOME/.claude/settings.json" "$HOME/.claude/hooks/plugins.d"
+  fi
+
+  if [[ "$WITH_CORE" == "true" && -x "$REPO_DIR/../agentic-sdlc-core/install.sh" ]]; then
+    "$REPO_DIR/../agentic-sdlc-core/install.sh" --global --target "$TARGET" $([[ "$MODE" == "copy" ]] && echo "--copy" || true)
   fi
 fi
 

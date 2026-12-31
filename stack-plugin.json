@@ -1,0 +1,24 @@
+{
+  "plugin_api_version": 1,
+  "stack_id": "ios",
+  "display_name": "iOS Agentic SDLC",
+  "capabilities": [
+    "guard_module",
+    "machine_gate",
+    "stealth_workdir",
+    "prove_v1"
+  ],
+  "source_extensions": [".swift", ".m", ".mm", ".h"],
+  "stacktrace_frame_hint": ".swift:",
+  "skills": {
+    "bug": "ios-flow-bug",
+    "task": "ios-flow-task",
+    "ship": "ios-ship-mr",
+    "review": "ios-code-reviewer"
+  },
+  "guard_module": "scripts/ios_plugin_guards.py",
+  "build_wrapper": "scripts/xcode-build.py",
+  "e2e_runner": "skills/ios-test-runner/scripts/suite-runner.py",
+  "forbidden_attachment_exts": [".xcresult", ".ips"],
+  "cleanable_build_dirs": ["build", "DerivedData"]
+}
